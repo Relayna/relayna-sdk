@@ -60,7 +60,9 @@ def test_sdk_release_tag_selects_notes_and_assets(release_checkout):
 
     workflow = yaml.load((REPO_ROOT / ".github/workflows/release.yml").read_text(), Loader=yaml.BaseLoader)
     assert workflow["on"]["push"]["tags"] == ["sdk-v*"]
-    steps = workflow["jobs"]["release"]["steps"]
+    assert workflow["jobs"]["release"]["needs"] == "prepare"
+    assert "github.event_name == 'push'" in workflow["jobs"]["release"]["if"]
+    steps = workflow["jobs"]["prepare"]["steps"]
     asset_step = next(step for step in steps if step.get("id") == "assets")
     asset_output = release_checkout / "assets"
     subprocess.run(
@@ -72,6 +74,7 @@ def test_sdk_release_tag_selects_notes_and_assets(release_checkout):
         "dist/*.tar.gz",
         "dist/*.whl",
         f"relayna-sdk-{tag}.spdx.json",
+        "SHA256SUMS",
     ]
 
 

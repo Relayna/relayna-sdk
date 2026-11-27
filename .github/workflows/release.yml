@@ -4,75 +4,121 @@ on:
   push:
     tags:
       - "sdk-v*"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: SDK version to preview, for example sdk-v1.14.0
+        required: true
+        type: string
 
 permissions:
-  contents: write
-  id-token: write
-  attestations: write
+  contents: read
 
 env:
-  RELEASE_TAG: ${{ github.ref_name }}
+  RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
 
 jobs:
-  release:
+  prepare:
     runs-on: ubuntu-latest
     steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
-      - name: Set up Python
-        uses: actions/setup-python@v5
+      - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
 
       - name: Validate release metadata and notes
-        id: release
-        run: |
-          python3 scripts/validate-release-metadata.py "$RELEASE_TAG" \
-            --notes-out release-notes.md --github-output "$GITHUB_OUTPUT"
+        run: python3 scripts/validate-release-metadata.py "$RELEASE_TAG" --notes-out release-notes.md
 
-      - name: Install uv
-        uses: astral-sh/setup-uv@v5
-
-      - name: Sync dependencies
-        run: uv sync --extra dev
+      - uses: astral-sh/setup-uv@v5
+        with:
+          version: "0.13.9"
 
       - name: Run SDK tests
-        run: uv run pytest tests -q
+        run: |
+          uv sync --locked --extra dev
+          uv run --locked --extra dev pytest tests -q
 
-      - name: Build artifacts
-        run: uv build
+      - name: Build and validate Python distributions
+        run: |
+          uv build
+          uv run --locked --extra dev twine check --strict dist/*
 
-      - name: Validate built distributions
-        run: uv run twine check dist/*
+      - name: Smoke-test the installed wheel
+        run: |
+          uv venv "$RUNNER_TEMP/sdk-wheel"
+          uv pip install --python "$RUNNER_TEMP/sdk-wheel/bin/python" dist/*.whl
+          cd "$RUNNER_TEMP"
+          sdk-wheel/bin/python - <<'PY'
+          from importlib.metadata import version
+          from os import environ
 
-      - name: Install Syft
-        uses: anchore/sbom-action/download-syft@v0
+          from relayna.spooltail import SpooltailTaskConsumer
 
-      - name: Generate SDK SBOM
+          assert version("relayna") == environ["RELEASE_TAG"].removeprefix("sdk-v")
+          PY
+
+      - uses: anchore/sbom-action/download-syft@v0
+
+      - name: Generate SDK SBOM and distribution checksums
         run: |
           syft dist --output "spdx-json=relayna-sdk-$RELEASE_TAG.spdx.json"
-
-      - name: Attest SDK provenance
-        uses: actions/attest-build-provenance@v2
-        with:
-          subject-path: dist/*
+          (cd dist && sha256sum *.whl *.tar.gz) > SHA256SUMS
 
       - name: Select release assets
         id: assets
         run: |
           {
             echo 'paths<<EOF'
-            echo "dist/*.tar.gz"
-            echo "dist/*.whl"
+            echo 'dist/*.tar.gz'
+            echo 'dist/*.whl'
             echo "relayna-sdk-$RELEASE_TAG.spdx.json"
+            echo SHA256SUMS
             echo EOF
           } >> "$GITHUB_OUTPUT"
+
+      - name: Upload verified release files
+        uses: actions/upload-artifact@v4
+        with:
+          name: sdk-release-files
+          overwrite: true
+          path: |
+            ${{ steps.assets.outputs.paths }}
+            release-notes.md
+          if-no-files-found: error
+
+  release:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: prepare
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: sdk-release-files
+
+      - name: Verify downloaded distributions
+        working-directory: dist
+        run: sha256sum --check ../SHA256SUMS
+
+      - name: Attest SDK provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: dist/*
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           body_path: release-notes.md
-          files: ${{ steps.assets.outputs.paths }}
+          files: |
+            dist/*.tar.gz
+            dist/*.whl
+            relayna-sdk-*.spdx.json
+            SHA256SUMS
           fail_on_unmatched_files: true
           make_latest: true
