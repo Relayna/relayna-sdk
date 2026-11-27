@@ -8,7 +8,7 @@ This guide is the primary integration document for teams embedding the
 - avoiding configuration drift across environments
 
 If you are deploying the centralized Relayna Studio control plane itself, see
-[Studio Backend](studio-backend.md) and [Studio Frontend](studio-frontend.md).
+[Studio Backend](https://github.com/Relayna/relayna-studio/blob/main/docs/studio-backend.md) and [Studio Frontend](https://github.com/Relayna/relayna-studio/blob/main/docs/studio-frontend.md).
 
 ## What Belongs To The SDK vs Studio
 
@@ -585,7 +585,7 @@ service capability document includes `health.workers`, Studio fetches the
 payload, computes the latest worker heartbeat timestamp, and marks worker health
 as healthy, stale, unsupported, or unhealthy based on the response and the
 backend-side staleness threshold. See
-[Studio Backend](studio-backend.md) for the corresponding
+[Studio Backend](https://github.com/Relayna/relayna-studio/blob/main/docs/studio-backend.md) for the corresponding
 `RELAYNA_STUDIO_WORKER_HEARTBEAT_STALE_AFTER_SECONDS` setting.
 
 The service-side contract is created with `create_worker_health_router(...)`.
@@ -2536,4 +2536,4 @@ A service is effectively Studio-ready when:
   those routes were intentionally omitted
 
 For Studio deployment and runtime details, continue with
-[Studio Backend](studio-backend.md) and [Studio Frontend](studio-frontend.md).
+[Studio Backend](https://github.com/Relayna/relayna-studio/blob/main/docs/studio-backend.md) and [Studio Frontend](https://github.com/Relayna/relayna-studio/blob/main/docs/studio-frontend.md).

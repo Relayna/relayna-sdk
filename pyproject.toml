@@ -1,7 +1,7 @@
 [project]
 name = "relayna"
 version = "1.14.0"
-description = "Shared RabbitMQ/Redis infrastructure for Relayna."
+description = "Python SDK for Relayna task processing and observability."
 readme = "README.md"
 requires-python = ">=3.13"
 license = { text = "MIT" }
@@ -42,11 +42,11 @@ dependencies = [
 relayna-install-spooltail = "relayna.spooltail._install:main"
 
 [project.urls]
-Homepage = "https://github.com/sarattha/relayna"
-Documentation = "https://sarattha.github.io/relayna/"
-Issues = "https://github.com/sarattha/relayna/issues"
-Releases = "https://github.com/sarattha/relayna/releases"
-Repository = "https://github.com/sarattha/relayna"
+Homepage = "https://github.com/Relayna/relayna-sdk"
+Documentation = "https://github.com/Relayna/relayna-sdk/tree/main/docs"
+Issues = "https://github.com/Relayna/relayna-sdk/issues"
+Releases = "https://github.com/Relayna/relayna-sdk/releases"
+Repository = "https://github.com/Relayna/relayna-sdk"
 
 [project.optional-dependencies]
 benchmark = [

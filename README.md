@@ -3,10 +3,10 @@
   <img src="docs/assets/brand/banners/relayna-sdk-wide-light.png" alt="Relayna SDK — Your logic. Connected execution." width="800" />
 </picture>
 
-# relayna
+# Relayna SDK
 
-`relayna` is a Python library for shared RabbitMQ, Redis, and FastAPI plumbing
-around task processing and live status delivery.
+`relayna` is a Python SDK for durable task processing and live status delivery.
+It supports RabbitMQ with Redis and an optional native Spooltail backend.
 
 It provides:
 
@@ -34,25 +34,13 @@ It provides:
 
 ## Install
 
-GitHub Releases are the canonical installation source for v1.
-
-Install the latest SDK wheel directly:
+Install the SDK from its standalone source checkout. Published wheels from the initial combined release are available in the [original release archive](https://github.com/sarattha/relayna/releases).
 
 ```bash
-pip install https://github.com/sarattha/relayna/releases/download/v1.14.0/relayna-1.14.0-py3-none-any.whl
+pip install 'relayna @ git+https://github.com/Relayna/relayna-sdk.git'
 ```
 
-Or install from the source distribution:
-
-```bash
-pip install https://github.com/sarattha/relayna/releases/download/v1.14.0/relayna-1.14.0.tar.gz
-```
-
-For local development in this repository:
-
-```bash
-uv sync --extra dev
-```
+For local development run `uv sync --locked --extra dev`.
 
 ## Quickstart
 
@@ -110,35 +98,10 @@ labels are limited to `service`, `stage`, `queue`, `status`, and `worker_type`;
 task identity such as `task_id` and `correlation_id` is emitted only through
 Relayna observations, not metric labels.
 
-## SDK vs Studio
+## Relayna Studio
 
-`relayna` is the service-side SDK. It owns:
-
-- RabbitMQ topology declarations and publish helpers
-- Worker runtimes, retry behavior, and workflow transport
-- Redis-backed status, DLQ, and observability persistence
-- FastAPI route factories for status, capabilities, workflow, execution graph,
-  events feed, optional worker health, and runtime backpressure
-
-`relayna-studio` is the separate control-plane deployment. It owns:
-
-- A centralized service registry
-- Federated reads across registered Relayna services
-- Centralized event ingestion, health refresh, and retained task search
-- The Studio backend under `studio/backend/` and the React frontend under
-  `apps/studio/`
-
-The practical boundary is simple: your service integrates `relayna`; operators
-deploy Studio separately when they want a centralized control plane.
-
-Studio `1.6.0` requires Microsoft Entra login for every human-facing route and
-uses PostgreSQL as its durable control-plane authority while retaining Redis
-for sessions, login transactions, live delivery, and ephemeral state.
-Active `readonly` members can inspect operational data, while `admin` members
-can mutate data and manage access. Machine-facing catalog export, event ingest,
-metrics, and probes remain network-only. See
-[Studio Entra authentication](docs/studio-entra-auth.md) before upgrading or
-deploying Studio.
+[Relayna Studio](https://github.com/Relayna/relayna-studio) provides centralized monitoring, execution
+evidence, and recovery for services built with this SDK.
 
 ## Execution Graphs
 
@@ -196,12 +159,9 @@ This adds `GET /executions/{task_id}/graph`. When observation history is
 available, `summary.graph_completeness` is `"full"`. When only status and DLQ
 history are available, the graph still returns but is marked `"partial"`.
 
-Relayna also ships:
-
-- `execution_graph_mermaid(graph)` for docs and debugging output
-- the separate `relayna-studio` deployment package, which exposes
-  `build_execution_view(graph)` for Studio payloads and the React Flow app in
-  `apps/studio/`
+Use `execution_graph_mermaid(graph)` for docs and debugging output.
+[Relayna Studio](https://github.com/Relayna/relayna-studio) renders execution
+graphs and correlates task evidence.
 
 See [docs/execution-graphs.md](docs/execution-graphs.md) for the full response
 shape, node and edge kinds, topology-specific behavior, and rendering examples.
@@ -260,7 +220,7 @@ Version 1.14.0 adds reusable, environment-scoped Loki, Prometheus, and Tempo
 profiles with encrypted credentials, connection tests, and service-registration
 selectors. Existing manual configuration remains supported. Authenticated profiles
 use the existing settings encryption key; no SQL migration is needed. See the
-[observability profile guide](docs/studio-observability-profiles.md) and
+[observability profile guide](https://github.com/Relayna/relayna-studio/blob/main/docs/studio-observability-profiles.md) and
 [1.14.0 upgrade guide](docs/releases.md#upgrading-to-1140).
 
 Version 1.13.1 protects shared infrastructure during optional telemetry outages,
@@ -988,13 +948,13 @@ Studio deployment and presenter helpers now live in the separate
 
 - Documentation: [sarattha.github.io/relayna](https://sarattha.github.io/relayna/)
 - Getting started: [docs/getting-started.md](docs/getting-started.md)
-- Studio backend: [docs/studio-backend.md](docs/studio-backend.md)
-- Studio frontend: [docs/studio-frontend.md](docs/studio-frontend.md)
+- Studio backend: [docs/studio-backend.md](https://github.com/Relayna/relayna-studio/blob/main/docs/studio-backend.md)
+- Studio frontend: [docs/studio-frontend.md](https://github.com/Relayna/relayna-studio/blob/main/docs/studio-frontend.md)
 - Observability guide: [docs/observability.md](docs/observability.md)
 - Runtime controls: [docs/runtime-controls.md](docs/runtime-controls.md)
 - AKS observability stack: [docs/aks-observability.md](docs/aks-observability.md)
 - Execution graph guide: [docs/execution-graphs.md](docs/execution-graphs.md)
-- GitHub Releases: [github.com/sarattha/relayna/releases](https://github.com/sarattha/relayna/releases)
+- [SDK releases](https://github.com/Relayna/relayna-sdk/releases)
 - Changelog: [CHANGELOG.md](CHANGELOG.md)
 - Contributing: [CONTRIBUTING.md](CONTRIBUTING.md)
 

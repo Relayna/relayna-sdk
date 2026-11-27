@@ -1,5 +1,4 @@
-# Root SDK Makefile. Studio backend and frontend have their own Makefiles in
-# `studio/backend/` and `apps/studio/`.
+# Relayna SDK Makefile.
 
 # --------------------------------------------------------------------------- #
 #  Variables
@@ -90,60 +89,18 @@ snapshots-create: ## Create new inline snapshots for the SDK suite
 	$(PYTEST) tests
 
 # --------------------------------------------------------------------------- #
-#  Workspace hints
+#  Security
 # --------------------------------------------------------------------------- #
-.PHONY: backend-help frontend-help studio-backend-docker-build studio-frontend-docker-build studio-docker-build
-.PHONY: studio-mocks-serve studio-mocks-payloads studio-mocks-register
-backend-help: ## Show Studio backend Makefile targets
-	$(MAKE) -C studio/backend help
-
-frontend-help: ## Show Studio frontend Makefile targets
-	$(MAKE) -C apps/studio help
-
-studio-backend-docker-build: ## Build the Studio backend Docker image
-	$(MAKE) -C studio/backend docker-build
-
-studio-frontend-docker-build: ## Build the Studio frontend Docker image
-	$(MAKE) -C apps/studio docker-build
-
-studio-docker-build: ## Build both Studio Docker images
-	$(MAKE) -C studio/backend docker-build
-	$(MAKE) -C apps/studio docker-build
-
-.PHONY: security-sdk security-frontend security-fs security-image security
+.PHONY: security-sdk security-fs security
 security-sdk: ## Audit SDK Python dependencies
 	$(PIP_AUDIT) --skip-editable
 
-security-frontend: ## Audit Studio frontend npm dependencies
-	cd apps/studio && node --test scripts/*.node-test.mjs
-	cd apps/studio && node scripts/audit-dependencies.mjs
-
 security-fs: ## Run repository filesystem, secret, and static-analysis checks
 	trivy fs --ignorefile .trivyignore.yaml --severity HIGH,CRITICAL --exit-code 1 --skip-dirs .venv --skip-dirs dist --skip-dirs site .
-	gitleaks detect --source . --redact
+	gitleaks git --redact .
 	semgrep scan --config .semgrep.yml --error
 
-security-image: ## Scan a local Docker image; set IMAGE=relayna-studio-backend:latest
-	@if [[ -z "$${IMAGE:-}" ]]; then \
-		echo "Set IMAGE to the local image tag to scan, for example IMAGE=relayna-studio-backend:latest"; \
-		exit 2; \
-	fi
-	trivy image --severity HIGH,CRITICAL --exit-code 1 "$${IMAGE}"
-
-security: ## Run local hardening checks except image scan
-	$(MAKE) security-sdk
-	$(MAKE) -C studio/backend security
-	$(MAKE) security-frontend
-	$(MAKE) security-fs
-
-studio-mocks-serve: ## Serve local Relayna-compatible Studio mock services on port 9100
-	./.venv/bin/python scripts/studio_mock_services.py serve
-
-studio-mocks-payloads: ## Print mock Studio service registry payloads
-	./.venv/bin/python scripts/studio_mock_services.py payloads
-
-studio-mocks-register: ## Register/update the mock services against Studio on localhost:8000
-	./.venv/bin/python scripts/studio_mock_services.py register
+security: security-sdk security-fs ## Run local security checks
 
 # --------------------------------------------------------------------------- #
 #  Benchmarks

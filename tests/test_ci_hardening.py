@@ -13,10 +13,8 @@ def test_ci_runs_repository_and_dependency_hardening_checks() -> None:
     required_snippets = [
         "name: security hardening",
         "make security-sdk",
-        "make -C studio/backend security",
-        "make security-frontend",
         "aquasecurity/trivy-action@v0.36.0",
-        "gitleaks/gitleaks-action@v2",
+        "gitleaks/releases/download/",
         "semgrep/semgrep-action@v1",
         "config: .semgrep.yml",
     ]
@@ -25,28 +23,7 @@ def test_ci_runs_repository_and_dependency_hardening_checks() -> None:
         assert snippet in ci
 
 
-def test_ci_scans_and_hardens_studio_images_before_and_after_publish() -> None:
-    ci = read_workflow("ci.yml")
-
-    image_refs = [
-        "relayna-studio-backend:latest",
-        "relayna-studio-frontend:latest",
-        "relayna-studio-backend@${{ steps.studio-backend-build.outputs.digest }}",
-        "relayna-studio-frontend@${{ steps.studio-frontend-build.outputs.digest }}",
-    ]
-    hardening_steps = [
-        "anchore/sbom-action/download-syft@v0",
-        "sigstore/cosign-installer@v3",
-        "cosign sign",
-        "actions/attest-build-provenance@v2",
-        "provenance: true",
-    ]
-
-    for snippet in image_refs + hardening_steps:
-        assert snippet in ci
-
-
-def test_release_hardens_sdk_artifacts_and_studio_images() -> None:
+def test_release_hardens_sdk_artifacts() -> None:
     release = read_workflow("release.yml")
 
     sdk_snippets = [
@@ -55,18 +32,6 @@ def test_release_hardens_sdk_artifacts_and_studio_images() -> None:
         "dist/*.tar.gz",
         "dist/*.whl",
     ]
-    image_snippets = [
-        "relayna-studio-backend-$RELEASE_TAG.spdx.json",
-        "relayna-studio-frontend-$RELEASE_TAG.spdx.json",
-        "Scan Studio backend image with Trivy",
-        "Scan Studio frontend image with Trivy",
-        "Sign Studio backend image",
-        "Sign Studio frontend image",
-        "Attest Studio backend image provenance",
-        "Attest Studio frontend image provenance",
-        "id-token: write",
-        "attestations: write",
-    ]
 
-    for snippet in sdk_snippets + image_snippets:
+    for snippet in sdk_snippets:
         assert snippet in release

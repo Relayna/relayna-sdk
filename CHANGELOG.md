@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+## SDK 1.14.0 - 2026-11-28
+
+The SDK now builds and releases from its own repository. This source
+includes the optional native Spooltail backend and scoped Cell execution,
+while retaining RabbitMQ and Redis support.
+
 ## 1.14.0 - 2026-11-01
 
 ### Added

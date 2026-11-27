@@ -1,8 +1,7 @@
-site_name: relayna
-site_description: Public documentation for relayna
-site_url: https://sarattha.github.io/relayna/
-repo_url: https://github.com/sarattha/relayna
-repo_name: sarattha/relayna
+site_name: Relayna SDK
+site_description: Documentation for Relayna SDK
+repo_url: https://github.com/Relayna/relayna-sdk
+repo_name: Relayna/relayna-sdk
 theme:
   name: material
   custom_dir: docs/overrides
@@ -35,15 +34,6 @@ nav:
   - Overview: index.md
   - Getting Started: getting-started.md
   - Spooltail Backend: spooltail.md
-  - Studio Backend: studio-backend.md
-  - Studio Persistence: studio-persistence.md
-  - Studio Observability Profiles: studio-observability-profiles.md
-  - Studio Frontend: studio-frontend.md
-  - Studio Recovery Center: studio-recovery-center.md
-  - Studio Reliability Goals: studio-reliability.md
-  - Studio Load Testing: studio-load-testing.md
-  - Studio Entra Authentication: studio-entra-auth.md
-  - Studio Entra Deployment Checklist: studio-entra-deployment-checklist.md
   - Redis Topologies: redis-topologies.md
   - Redis Keys: redis-keys.md
   - Migration v1 to v2: migration-v1-to-v2.md

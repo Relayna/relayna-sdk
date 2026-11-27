@@ -9,3 +9,6 @@ node_modules/
 reports/
 *.tsbuildinfo
 .codex/plans/*.md
+
+.coverage
+coverage.xml

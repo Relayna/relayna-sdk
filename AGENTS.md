@@ -1,10 +1,7 @@
-# Contributor Guide
+# Relayna SDK Contributor Guide
 
-This guide helps agents and contributors work in the Relayna repository. It
-covers the project layout, local workflows, and checks that must run before
-pushing a branch or opening a pull request.
-
-Location: `AGENTS.md` at the repository root.
+The SDK lives in `src/relayna` with contract and integration tests in `tests`.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for local setup.
 
 ## Policies & Mandatory Rules
 
@@ -19,10 +16,8 @@ Run it when you change:
 
 - `src/relayna/` or SDK shared utilities.
 - `tests/`.
-- `studio/backend/src/` or Studio backend shared utilities.
-- `studio/backend/tests/`.
 - Build or test configuration such as `pyproject.toml`, `uv.lock`,
-  `Makefile`, `studio/backend/pyproject.toml`, `studio/backend/Makefile`, or CI
+  `Makefile`, or CI
   workflows.
 
 You can skip `$code-change-verification` for docs-only or repo-meta changes
@@ -51,9 +46,7 @@ API/type contracts, use `$production-freeze-guard`.
 
 Strict freeze means public API removals, signature changes, response-shape
 breaks, and new exported APIs/functions are blocked unless the user explicitly
-approves changing the production perimeter. Freeze manifests live under
-`tests/freeze/`, `studio/backend/tests/freeze/`, and
-`apps/studio/src/test/production-freeze-manifest.json`. Do not update these
+approves changing the production perimeter. The SDK freeze manifests live in `tests/freeze/`. Do not update these
 manifests just to make tests pass; manifest changes are intentional review items
 and must include a compatibility note in the plan, PR summary, or final handoff.
 
@@ -104,46 +97,15 @@ the smallest change that satisfies the task.
 
 ### Pre-Push and PR Checks
 
-Before pushing a branch or creating a pull request, run formatting, linting, and
-type checking for every Python area touched by the change.
-
-For SDK changes under `src/relayna/`, `tests/`, root packaging, or root tooling,
-run these commands from the repository root:
+Run the component verification script and the following local checks before
+pushing.
 
 ```bash
 make format
 make lint
 make typecheck
+make coverage
 ```
-
-For Studio backend changes under `studio/backend/`, run these commands from the
-repository root:
-
-```bash
-make -C studio/backend format
-make -C studio/backend lint
-make -C studio/backend typecheck
-```
-
-If a change touches both the SDK and Studio backend, run both command groups
-before pushing or opening the PR.
-
-The `$code-change-verification` script runs the SDK and Studio backend
-verification stacks in fail-fast order. If a command fails, fix the issue and
-rerun the script so every required command passes in sequence.
-
-### Tests
-
-Add or update tests when changing behavior. Run the relevant test suite before
-marking code work complete:
-
-```bash
-make test
-make -C studio/backend test
-```
-
-Use focused pytest commands while iterating, but finish with the relevant
-Makefile target when practical.
 
 ### Compatibility
 
@@ -160,171 +122,3 @@ Studio API, persisted data, or wire-protocol boundary.
 Use `$production-freeze-guard` first for feature work or public-surface changes.
 The current frozen production boundary is `v1.4.30`, and the default answer to
 new public API or exported function additions is no unless explicitly approved.
-
-## Project Structure Guide
-
-### Overview
-
-`relayna` is the service-side SDK for RabbitMQ, Redis, FastAPI, task processing,
-status delivery, workflow topology, DLQ handling, and execution graph support.
-
-`relayna-studio` is the separate control-plane deployment. It has a Python
-backend under `studio/backend/` and a React frontend under `apps/studio/`.
-
-### Important Paths
-
-- `src/relayna/`: SDK source package.
-- `tests/`: SDK test suite.
-- `studio/backend/`: Studio backend package and tests.
-- `apps/studio/`: Studio React frontend.
-- `docs/`: Documentation source.
-- `scripts/`: Repository utility scripts.
-- `Makefile`: SDK and cross-workspace helper commands.
-- `studio/backend/Makefile`: Studio backend commands.
-- `apps/studio/Makefile`: Studio frontend commands.
-- `pyproject.toml` and `uv.lock`: SDK dependency and tool configuration.
-- `studio/backend/pyproject.toml`: Studio backend dependency and tool
-  configuration.
-
-### Package Ownership
-
-- `relayna.topology`: Topology declarations, routing strategies, workflow
-  topology shapes, and topology graph helpers.
-- `relayna.contracts`: Canonical task, status, and workflow envelopes plus alias
-  and compatibility helpers.
-- `relayna.rabbitmq`: RabbitMQ client lifecycle, declarations, publish helpers,
-  routing resolution, and retry infrastructure.
-- `relayna.consumer`: Worker runtimes, handler contexts, lifecycle helpers,
-  middleware, and idempotency support.
-- `relayna.status`: Redis-backed latest/history storage, status hub, SSE
-  delivery, and bounded stream replay.
-- `relayna.api`: FastAPI runtime wiring and route factories.
-- `relayna.dlq`: DLQ models, Redis-backed indexing, replay orchestration, and
-  queue summary helpers.
-- `relayna.observability`: Runtime observation events, collectors, exporters,
-  execution graph contracts, Mermaid export, and Redis persistence.
-- `relayna.workflow`: Workflow policies, transitions, fan-in, lineage, replay,
-  and diagnostics.
-- `relayna.mcp`: MCP-facing resources, adapters, and operator tools.
-
-## Operation Guide
-
-### Prerequisites
-
-- Python 3.13 or newer.
-- `uv` for Python dependency management.
-- `make` for repository tasks.
-- Node.js and npm for Studio frontend work.
-
-### Setup
-
-Install or refresh SDK dependencies:
-
-```bash
-make sync
-```
-
-Install or refresh Studio backend dependencies:
-
-```bash
-make -C studio/backend sync
-```
-
-Install or refresh Studio frontend dependencies:
-
-```bash
-make -C apps/studio sync
-```
-
-### Development Workflow
-
-1. Create a focused branch for the change.
-2. Sync dependencies when setup files change or the environment is stale.
-3. Implement the change using existing package boundaries and local patterns.
-4. Add or update tests for behavioral changes.
-5. Run the relevant tests and mandatory pre-push/PR checks.
-6. Keep commits small and use concise, imperative commit messages.
-7. When reporting substantial code work as complete, use `$pr-draft-summary`
-   unless the documented skip cases apply.
-
-### Common Commands
-
-SDK:
-
-```bash
-make format
-make lint
-make typecheck
-make test
-make coverage
-```
-
-Studio backend:
-
-```bash
-make -C studio/backend format
-make -C studio/backend lint
-make -C studio/backend typecheck
-make -C studio/backend test
-make -C studio/backend build
-```
-
-Studio frontend:
-
-```bash
-make -C apps/studio dev
-make -C apps/studio test
-make -C apps/studio build
-```
-
-Docker builds:
-
-```bash
-make studio-docker-build
-make studio-backend-docker-build
-make studio-frontend-docker-build
-```
-
-### Pull Request & Commit Guidelines
-
-- Use the template at `.github/PULL_REQUEST_TEMPLATE/pull_request_template.md`.
-- Include a concise summary, test plan, and linked issue when applicable.
-- Keep pull requests focused on one behavior change, fix, or documentation
-  update.
-- Use concise, imperative commit messages. Conventional prefixes such as
-  `feat:`, `fix:`, `docs:`, `test:`, `refactor:`, and `chore:` are preferred
-  when they clarify the change.
-- Add or update tests for behavior changes when feasible.
-- Update docs for user-facing SDK, Studio, configuration, or operational
-  changes.
-- Mention compatibility or migration considerations when public behavior,
-  persisted data, route responses, task/status/workflow contracts, or wire
-  protocols change.
-- Run `make format`, `make lint`, and `make typecheck` for SDK changes before
-  pushing or opening the PR.
-- Run `make -C studio/backend format`, `make -C studio/backend lint`, and
-  `make -C studio/backend typecheck` for Studio backend changes before pushing
-  or opening the PR.
-- Run the relevant test targets before marking the PR ready for review.
-- Use `$pr-draft-summary` after substantial code work to prepare a branch
-  suggestion, PR title, and draft description.
-
-### Review Process & What Reviewers Look For
-
-- Checks pass for the affected workspaces.
-- Tests cover new behavior, bug fixes, and compatibility boundaries.
-- Code follows existing package ownership and avoids unrelated refactors.
-- Public SDK APIs, Studio backend responses, persisted data, and wire protocols
-  preserve compatibility unless the PR clearly explains the breaking change.
-- Error handling, retry behavior, idempotency, and async lifecycle behavior are
-  explicit where relevant.
-- Redis and RabbitMQ keys, queues, exchanges, routing keys, TTLs, and retention
-  behavior are intentional and documented when user-visible.
-- FastAPI routes return stable response shapes and appropriate status codes.
-- Observability changes avoid high-cardinality metrics labels and preserve
-  useful task-linked diagnostics.
-- Studio frontend changes are usable across expected desktop and mobile
-  layouts, with no overlapping text or broken empty states.
-- Documentation and examples match the implemented behavior.
-- The PR description states what changed, why, how it was verified, and any
-  residual risk reviewers should consider.
