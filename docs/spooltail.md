@@ -102,7 +102,7 @@ app.include_router(create_spooltail_status_router(get_client=lambda: app.state.s
 
 `GET /status/{task_id}` returns `{"task_id": ..., "event": ...}`. It returns 404 until a status event is recorded. `GET /history/{task_id}?after=<event_id>` returns one broker page in append order as `{"task_id": ..., "count": ..., "events": [...]}`. Omit `after` to start at the first retained event. Request the next page using the last event ID until a page is empty. An unavailable cursor returns HTTP 410 with `{"detail":{"earliest_event_id": ...}}`. The RabbitMQ stream-based `/history` route uses stream offsets.
 
-`GET /events/{task_id}` accepts `Last-Event-ID` for exclusive SSE replay. The stream ends when it delivers `completed` or `failed`. Close the SSE connection after a terminal event or a `gap` event. After a gap, read latest status or restart replay with no cursor. The SDK assigns each worker claim an opaque `attempt_id` and includes it in that attempt's progress and terminal events.
+`GET /events/{task_id}` accepts `Last-Event-ID` for exclusive SSE replay. The stream ends when it delivers `completed`, `failed`, or `cancelled`. Close the SSE connection after a terminal event or a `gap` event. After a gap, read latest status or restart replay with no cursor. The SDK assigns each worker claim an opaque `attempt_id` and includes it in that attempt's progress and terminal events.
 
 `GET /relayna/broker` reports the broker's process-local `payload_reads` and `recovered_frames` counters. A configured `SPOOLTAIL_BROKER_VERSION` supplies an optional display label. The native API does not identify its broker version.
 
@@ -120,6 +120,111 @@ Pass `task_topic` and `service` to `create_spooltail_status_router` to enable `P
 With a broker that supports terminal `cancelled` completion, such as Spooltail 0.0.6, configure a separate `cancel_topic` on both the SDK router and every worker. The reference service reads it from `RELAYNA_CANCEL_TOPIC`. Keep it distinct from the work and status topics. The official Python client 0.0.1 can use the upgraded broker with its existing native API.
 
 `POST /tasks/{task_id}/cancel` accepts an empty request body and returns HTTP 202 with `{"task_id": "..."}` after durable acceptance of the cancellation intent. It returns 404 for an unknown task and 409 if terminal status was observed before acceptance. Equivalent requests before settlement share one intent. The worker checks for intent before and during a handler, lets the handler clean up, and completes its lease with terminal `cancelled`. Read latest status to see the winning result when cancellation races normal completion. SSE also terminates on delivery of `cancelled`. Async local handlers should yield during long-running work and use `finally` for cleanup.
+
+#### Select a cancellation mode
+
+The request accepts an optional JSON body such as `{"mode":"auto"}`. An empty body and `{"mode":"graceful"}` are equivalent. A valid mode that the service does not support returns HTTP 422. Discover opt-in modes in `GET /relayna/capabilities` under `spooltail.cancel.graceful.v1`, `spooltail.cancel.hard.v1`, and `spooltail.cancel.auto.v1`. A service advertising only `spooltail.cancel.v1` supports graceful requests.
+
+In Python, call `await request_spooltail_cancellation(http, task_id, mode="auto")` with an `httpx.AsyncClient` configured with the service base URL and credentials. The operation returns after HTTP acceptance and raises `httpx.HTTPStatusError` for rejected requests.
+
+| Mode | Worker behavior |
+| --- | --- |
+| `graceful` | Interrupts a cooperative async handler and waits for cleanup. For `SpooltailProcessProfile`, sends `SIGTERM` and waits for the process to exit. |
+| `hard` | Skips queued work or sends `SIGKILL` to a running `SpooltailProcessProfile` child. The worker confirms exit before committing `cancelled`. |
+| `auto` | Starts with `SIGTERM` on the process profile and escalates after `cancel_grace_seconds` if the child is still running. A local handler only supports cooperative cleanup. |
+
+Opt in by installing `relayna[spooltail]` alongside the native gRPC client. Use a broker with atomic `send_control`, previewed in [Spooltail PR #18](https://github.com/Relayna/relayna-spooltail/pull/18). Pass its trusted `ws://` or `wss://` `/ws` URL as `spooltail_ws_url`, a dedicated `cancel_topic`, and `cancel_modes=("graceful", "hard", "auto")` to the router. Configure every worker for that service with the same cancellation topic and a supported execution profile. The WebSocket endpoint is independent of the gRPC target. Standalone graceful cancellation prefers the broker's cancellation RPC when supported by both the installed native client and the broker, and otherwise uses the legacy intent append.
+
+Extended requests atomically store their mode under event ID `cancel`. The first mode wins. Retrying the same mode returns the original acceptance while the broker retains the work and request. A different mode returns HTTP 409. If HTTP 503 reports uncertain delivery, repeat the request with the same mode. After HTTP 202, read task status or SSE for the final outcome. A normal completion can win the race. An older retained cancellation intent without a mode is treated as graceful.
+
+`SpooltailProcessProfile` supervises one trusted POSIX child. Give it an absolute executable path and fixed arguments. The task payload is provided on standard input as JSON with `task_id` and `attempt_id`. The child returns one JSON object on standard output. Arrange deployment containment for worker crashes and use a workload with no independent descendants. A replacement worker that cannot confirm a previous child stopped reports a failed outcome with a stop-unconfirmed message. Cell uses its existing cooperative cleanup and supports graceful cancellation.
+
+```python
+from relayna.spooltail import SpooltailProcessProfile, SpooltailTaskConsumer
+
+worker = SpooltailTaskConsumer(
+    client=client,
+    profile=SpooltailProcessProfile("/opt/service/bin/translate-task", timeout_seconds=60),
+    task_topic="translation.tasks",
+    status_topic="translation.status",
+    cancel_topic="translation.cancel",
+    cancel_grace_seconds=5,
+)
+```
+
+### Send live feedback
+
+Install `relayna[spooltail]` and run a broker that supports `send_control` from [Spooltail PR #18](https://github.com/Relayna/relayna-spooltail/pull/18). Add a distinct `feedback_topic` to your worker and to `create_spooltail_status_router`. Configure the router with the broker's `spooltail_ws_url` and an async `authorize_feedback(websocket, task_id)` callback. The callback must authenticate the caller and verify access to the configured service and task in the caller's tenant. Enable the gateway only for services whose workers handle feedback.
+
+The configured router advertises `spooltail.feedback.v1` and exposes `/tasks/{task_id}/feedback/ws`. The gateway permits subscriptions to that task's status and control messages for its configured work, status, and feedback topics. Browser writes require a matching Origin and Host at the gateway. The gateway then connects to the configured broker as a service. Keep the broker listener private. Existing `/events` SSE clients can continue to read progress. Cell and the single-exchange process profile do not accept live feedback. A local async handler or supervisor can apply changes on its own execution channel.
+
+Use one `SpooltailFeedbackSession` to interleave progress and feedback. Run the watcher concurrently with calls to `send_feedback`. Use the service's WebSocket URL and configured topics. Pass caller credentials in `headers` for native clients.
+
+```python
+import asyncio
+from contextlib import aclosing
+
+from relayna.spooltail import SpooltailFeedbackSession
+
+
+async def update_translation(token: str, task_id: str, feedback_id: str) -> None:
+    async with SpooltailFeedbackSession(
+        f"wss://translation.example/tasks/{task_id}/feedback/ws",
+        task_topic="translation.tasks",
+        status_topic="translation.status",
+        feedback_topic="translation.feedback",
+        headers={"Authorization": f"Bearer {token}"},
+    ) as session, aclosing(session.watch(task_id)) as progress:
+        async def show_progress() -> None:
+            async for frame in progress:
+                print(frame)
+
+        async with asyncio.TaskGroup() as tasks:
+            tasks.create_task(show_progress())
+            receipt = await session.send_feedback(task_id, {"glossary": {"book": "livre"}}, feedback_id=feedback_id)
+            print(receipt.feedback_id, receipt.offset, receipt.partition)
+```
+
+The session sends a JSON `send_control` command with `task_topic`, `status_topic`, `control_topic`, `task_id`, `feedback_id`, and object `payload`. The UTF-8 command limit is 8 KiB. `control_accepted` carries the durable journal offset and may carry a partition. The session matches receipts and errors by control topic, task ID, and feedback ID. It reconnects progress using the last delivered status event ID independently of the control receipts. An initial `after` can come from the application's saved progress cursor. If the saved event is terminal, use that final state. On a `gap` frame, read retained status or ask the application to resync.
+
+Use a stable application-generated ID for each logical update. The session retries temporary failures with the same ID and payload within its retry budget. If it raises `SpooltailFeedbackUncertain`, reuse the exception's `feedback_id` and the original payload. Broker errors expose HTTP-style status codes, including 400 for invalid commands, 403 for denied operations, 404 for unknown tasks, and 409 for conflicting IDs or new feedback after terminal status. An accepted update can still lose the application race with completion. If terminal status arrives without an outcome for that ID after replaying retained history, treat the update as unconfirmed by the worker.
+
+#### Apply feedback at a worker checkpoint
+
+`context.feedback(after=...)` reads retained and then live updates in broker order for the active attempt. The worker stops its iterator when the attempt ends or loses its lease. A missing retained cursor raises the native client's `CursorGapError`. Recover application state explicitly before deciding whether to start again from the oldest retained input.
+
+A translation supervisor can read ahead by one item while translating the current page and apply each ready update before dispatching the next page. In the following example, `state.apply_once` durably records the glossary change and ID, invalidates only pages affected by the changed terms, and returns the same disposition and revision if the attempt is repeated. `state.translate_missing_page` can reuse a compatible page from an earlier attempt. Those methods are service-owned.
+
+```python
+import asyncio
+from contextlib import aclosing
+
+
+async def translate(task, context):
+    state = await translation_store.load(task.task_id)
+    async with aclosing(context.feedback(after=state.last_reported_feedback_id)) as updates:
+        pending = asyncio.create_task(anext(updates))
+        try:
+            while True:
+                while pending.done():
+                    update = pending.result()
+                    pending = asyncio.create_task(anext(updates))
+                    outcome = await state.apply_once(update.feedback_id, update.payload)
+                    await context.publish_feedback_outcome(
+                        update.feedback_id, outcome.disposition, revision=outcome.revision, reason=outcome.reason
+                    )
+                    await state.record_reported(update.feedback_id)
+                page = await state.next_missing_page(task.payload["pages"])
+                if page is None:
+                    break
+                await state.translate_missing_page(page)
+        finally:
+            pending.cancel()
+            await asyncio.gather(pending, return_exceptions=True)
+    await context.publish_status(status="completed", result=await state.collect_result())
+```
+
+Feedback outcomes are nonterminal `feedback` events with `meta.spooltail_feedback` containing the ID, an `applied` or `rejected` disposition, and optional revision and reason. Use caller-safe reason codes. The status history retains outcomes independently of broker receipts. A crash between an effect, publication, and checkpointing can repeat an outcome, so deduplicate on the same feedback ID. A strict guarantee that every accepted update takes effect before completion would require a separate broker completion condition.
 
 ### Run the reference service
 
@@ -181,6 +286,18 @@ SPOOLTAIL_TEST_TARGET=127.0.0.1:7443 make test-spooltail
 ```
 
 Set `SPOOLTAIL_TEST_CANCEL=1` as well when running against a cancellation-capable broker.
+
+To exercise the extended modes and feedback, run the preview broker and set its two endpoints and source checkout path.
+
+```bash
+SPOOLTAIL_TEST_TARGET=127.0.0.1:7443 \
+  SPOOLTAIL_TEST_WS_URL=ws://127.0.0.1:7474/ws \
+  SPOOLTAIL_TEST_BROKER_BINARY=/path/to/relayna-spooltail/target/release/spooltail \
+  uv run --with /path/to/relayna-spooltail/python --with uvicorn pytest \
+  tests/test_spooltail_live_cancellation.py tests/test_spooltail_live_feedback.py
+```
+
+The broker binary path enables the test that starts and restarts its own broker against a temporary journal.
 
 ## Retry a failed task or replay a dead letter
 

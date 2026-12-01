@@ -57,7 +57,12 @@ def mock_connection(monkeypatch: pytest.MonkeyPatch):
     )
     grpc = SimpleNamespace(
         aio=SimpleNamespace(AioRpcError=_RpcError),
-        StatusCode=SimpleNamespace(UNAVAILABLE="unavailable", DEADLINE_EXCEEDED="deadline", INVALID_ARGUMENT="invalid"),
+        StatusCode=SimpleNamespace(
+            UNAVAILABLE="unavailable",
+            DEADLINE_EXCEEDED="deadline",
+            INVALID_ARGUMENT="invalid",
+            FAILED_PRECONDITION="failed_precondition",
+        ),
     )
     monkeypatch.setitem(sys.modules, "relayna_spooltail", sdk)
     monkeypatch.setitem(sys.modules, "grpc", grpc)
@@ -143,6 +148,11 @@ def test_submission_requires_a_distinct_work_topic_and_service() -> None:
         create_spooltail_status_router(get_client=Mock(), task_topic="work")
     with pytest.raises(ValueError, match="distinct task topic"):
         create_spooltail_status_router(get_client=Mock(), task_topic="relayna.status", service="reference")
+
+
+def test_spooltail_recovery_requires_task_submission() -> None:
+    with pytest.raises(ValueError, match="recovery requires task submission"):
+        create_spooltail_status_router(get_client=Mock(), recovery_enabled=True)
 
 
 @pytest.mark.asyncio
@@ -405,6 +415,46 @@ async def test_failed_renewal_cancels_handler_without_settling_stale_lease(mock_
     with pytest.raises(_StaleLease):
         await asyncio.wait_for(worker.run_once(), timeout=1)
     assert cancelled.is_set()
+    mock_connection.settle.assert_awaited_once_with(lease, "renew", delay_ms=30)
+    mock_connection.complete.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_spooltail_lease_loss_during_cancellation_cleanup_prevents_terminal_status(
+    mock_connection: AsyncMock,
+) -> None:
+    handler_started = asyncio.Event()
+    cleaning_up = asyncio.Event()
+    lease_lost = asyncio.Event()
+
+    async def handler(task: TaskEnvelope, context: SpooltailTaskContext) -> None:
+        try:
+            handler_started.set()
+            await asyncio.Future()
+        finally:
+            cleaning_up.set()
+            await lease_lost.wait()
+
+    async def latest(topic: str, task_id: str) -> SimpleNamespace | None:
+        assert (topic, task_id) == ("control", "t")
+        if mock_connection.latest.await_count == 1:
+            return None
+        await handler_started.wait()
+        return SimpleNamespace(event={"task_id": "t", "event_id": "cancel"})
+
+    async def fail_renewal(*args, **kwargs) -> None:
+        await cleaning_up.wait()
+        lease_lost.set()
+        raise _StaleLease()
+
+    lease = SimpleNamespace(generation=1, record=SimpleNamespace(event={"task_id": "t"}))
+    mock_connection.claim.return_value = lease
+    mock_connection.latest.side_effect = latest
+    mock_connection.settle.side_effect = fail_renewal
+    worker = SpooltailTaskConsumer(client=mock_connection, handler=handler, cancel_topic="control", lease_ms=30)
+
+    with pytest.raises(_StaleLease):
+        await asyncio.wait_for(worker.run_once(), timeout=1)
     mock_connection.settle.assert_awaited_once_with(lease, "renew", delay_ms=30)
     mock_connection.complete.assert_not_awaited()
 
@@ -809,3 +859,112 @@ async def test_operator_recovery_http_contract_without_broker(mock_connection):
 
         del snapshots["tasks", "broken"]
         assert (await http.post(retry, json={})).status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_spooltail_recovery_surfaces_expired_cursors_and_broker_errors(mock_connection: AsyncMock) -> None:
+    app = FastAPI()
+    app.include_router(
+        create_spooltail_status_router(
+            get_client=lambda: mock_connection, task_topic="work", service="reference", recovery_enabled=True
+        )
+    )
+    unavailable = _RpcError("unavailable")
+    mock_connection.read_after_batch.side_effect = [
+        _RpcError("failed_precondition"),
+        unavailable,
+        SimpleNamespace(records=[]),
+    ]
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as http:
+        expired = await http.get("/failed-tasks", params={"cursor": 42})
+        assert expired.status_code == 410
+        assert expired.json() == {"detail": "Recovery cursor expired. Reload from the first page."}
+        mock_connection.read_after_batch.assert_awaited_with("relayna.status", after=42, limit=50)
+
+        with pytest.raises(_RpcError) as error:
+            await http.get("/failed-tasks")
+        assert error.value is unavailable
+
+        empty = await http.get("/failed-tasks", params={"limit": 200})
+        assert empty.status_code == 200
+        assert empty.json() == {"items": [], "next_cursor": None, "errors": []}
+        mock_connection.read_after_batch.assert_awaited_with("relayna.status", after=None, limit=64)
+
+        del mock_connection.read_after_batch
+        unsupported = await http.get("/failed-tasks")
+        assert unsupported.status_code == 503
+        assert unsupported.json() == {"detail": "Recovery listing requires a Spooltail client with topic replay"}
+
+
+@pytest.mark.asyncio
+async def test_spooltail_recovery_keeps_malformed_and_foreign_work_out_of_retries(mock_connection: AsyncMock) -> None:
+    app = FastAPI()
+    app.include_router(
+        create_spooltail_status_router(
+            get_client=lambda: mock_connection, task_topic="work", service="reference", recovery_enabled=True
+        )
+    )
+    retained_failure = {"status": "failed", "timestamp": "2026-11-27T00:00:00Z"}
+    snapshots = {
+        ("relayna.status", "malformed"): retained_failure | {"task_id": "malformed", "service": "reference"},
+        ("work", "malformed"): {"task_id": "malformed", "payload": []},
+        ("relayna.status", "foreign"): retained_failure | {"task_id": "foreign", "service": "other"},
+        ("work", "foreign"): {"task_id": "foreign", "service": "other", "payload": {"private": True}},
+    }
+
+    async def latest(topic: str, task_id: str) -> SimpleNamespace | None:
+        event = snapshots.get((topic, task_id))
+        return SimpleNamespace(event=event) if event is not None else None
+
+    mock_connection.latest.side_effect = latest
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as http:
+        failures = await http.get("/failed-tasks", params={"task_id": "malformed"})
+        assert failures.status_code == 200
+        assert [item["task_id"] for item in failures.json()["items"]] == ["malformed"]
+        assert failures.json()["next_cursor"] is None
+        mock_connection.read_after_batch.assert_not_awaited()
+
+        detail = await http.get("/failed-tasks/malformed")
+        assert detail.status_code == 200
+        assert detail.json()["payload_available"] is False
+        assert detail.json()["body"] is None
+        assert (await http.post("/failed-tasks/malformed/retry", json={})).status_code == 409
+        assert (await http.get("/failed-tasks/foreign")).status_code == 404
+        assert (await http.post("/failed-tasks/foreign/retry", json={})).status_code == 404
+    mock_connection.publish.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_spooltail_recovery_requires_confirmation_before_reporting_a_retry(mock_connection: AsyncMock) -> None:
+    app = FastAPI()
+    app.include_router(
+        create_spooltail_status_router(
+            get_client=lambda: mock_connection, task_topic="work", service="reference", recovery_enabled=True
+        )
+    )
+    snapshots = {
+        ("relayna.status", "broken"): {
+            "task_id": "broken",
+            "status": "failed",
+            "timestamp": "2026-11-27T00:00:00Z",
+        },
+        ("work", "broken"): {"task_id": "broken", "payload": {"original": True}},
+    }
+
+    async def latest(topic: str, task_id: str) -> SimpleNamespace | None:
+        event = snapshots.get((topic, task_id))
+        return SimpleNamespace(event=event) if event is not None else None
+
+    mock_connection.latest.side_effect = latest
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as http:
+        response = await http.post("/failed-tasks/broken/retry", json={})
+        assert response.status_code == 503
+        assert response.json() == {"detail": "Spooltail could not confirm the recovery task"}
+        mock_connection.publish.assert_awaited_once()
+        topic, retry = mock_connection.publish.await_args.args
+        assert topic == "work"
+        assert retry["payload"] == {"original": True}
+        mock_connection.latest.assert_awaited_with("work", retry["task_id"])

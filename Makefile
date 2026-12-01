@@ -70,7 +70,7 @@ test-spooltail: ## Test using the GitHub-hosted SDK and SPOOLTAIL_TEST_TARGET
 	$(UV) --isolated --locked --extra dev sh -ec 'relayna-install-spooltail; python -m pytest tests/test_spooltail.py tests/test_spooltail_profiles.py'
 
 .PHONY: coverage
-coverage: clean ## Run SDK tests with coverage (fail if <98 %)
+coverage: clean ## Run SDK tests with coverage (require more than 98 %)
 	$(COVERAGE) run -m pytest tests
 	$(COVERAGE) report
 	$(COVERAGE) xml

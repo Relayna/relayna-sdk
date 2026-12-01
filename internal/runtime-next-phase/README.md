@@ -30,10 +30,9 @@ to date:
 - Decision Log
 - Outcomes & Retrospective
 
-Before implementation, use `$production-freeze-guard` for any feature or public
-surface change and `$implementation-strategy` for compatibility-sensitive SDK,
-Studio backend, persisted data, route response, task/status/workflow contract,
-or wire behavior changes.
+Before implementation, use `$implementation-strategy` for compatibility-sensitive
+SDK, Studio backend, persisted data, route response, task/status/workflow contract,
+or wire behavior changes. Assess compatibility against the latest release tag.
 
 Run `$code-change-verification` before marking implementation complete when the
 change affects SDK runtime code, tests, Studio backend runtime code, packaging,

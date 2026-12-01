@@ -21,7 +21,7 @@ surfaced consistently.
 ## Progress
 
 - [x] (2026-05-20) Created future implementation plan.
-- [ ] Confirm freeze boundary and implementation strategy before code changes.
+- [ ] Confirm the released compatibility boundary and implementation strategy.
 - [ ] Inventory current policy-like settings across topology, consumers,
   workflow, retry, DLQ, and Studio config.
 - [ ] Define minimal policy model and evaluation boundaries.
@@ -81,14 +81,13 @@ Definitions:
 
 ## Compatibility Boundary
 
-Compatibility boundary: `v1.4.11` production freeze. A policy engine can
-change public configuration, runtime behavior, persisted policy state, route
-response shapes, and task/status/workflow contracts. Use
-`$production-freeze-guard` and `$implementation-strategy` before editing code.
+A policy engine can change public configuration, runtime behavior, persisted
+policy state, route response shapes, and task/status/workflow contracts. Use
+`$implementation-strategy` to assess these changes against the latest release
+tag before editing code.
 
 Default compatibility posture: add the engine behind explicit configuration and
-preserve existing runtime defaults. Avoid new public exported APIs until the
-production perimeter is explicitly approved.
+preserve existing runtime defaults.
 
 ## Plan of Work
 

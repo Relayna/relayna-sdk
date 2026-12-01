@@ -1,0 +1,264 @@
+from __future__ import annotations
+
+import asyncio
+import sys
+from collections.abc import AsyncGenerator
+from contextlib import aclosing
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+
+from relayna.contracts import TaskEnvelope
+from relayna.spooltail import SpooltailCellProfile, SpooltailTaskConsumer, SpooltailTaskContext
+
+
+class _CursorGap(Exception):
+    earliest_event_id = "F2"
+
+
+class _StaleLease(Exception):
+    pass
+
+
+def _delivery(feedback_id: str) -> SimpleNamespace:
+    return SimpleNamespace(
+        kind="status",
+        event_id=feedback_id,
+        data={"task_id": "task", "event_id": feedback_id, "payload": {"revision": feedback_id}},
+    )
+
+
+@pytest.fixture
+def client(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
+    sdk = SimpleNamespace(SettlementAction=SimpleNamespace(RENEW="renew"))
+    monkeypatch.setitem(sys.modules, "relayna_spooltail", sdk)
+    connection = AsyncMock()
+    connection.latest.return_value = None
+    connection.claim.return_value = SimpleNamespace(
+        generation=1, record=SimpleNamespace(event={"task_id": "task", "correlation_id": "request"})
+    )
+    return connection
+
+
+@pytest.mark.parametrize("topic", ["", "work", "events", "cancel"])
+def test_feedback_topic_must_be_distinct(client: AsyncMock, topic: str) -> None:
+    with pytest.raises(ValueError, match="distinct feedback topic"):
+        SpooltailTaskConsumer(
+            client=client,
+            handler=AsyncMock(),
+            task_topic="work",
+            status_topic="events",
+            cancel_topic="cancel",
+            feedback_topic=topic,
+        )
+
+
+def test_cell_profile_does_not_advertise_a_feedback_channel(client: AsyncMock) -> None:
+    with pytest.raises(ValueError, match="feedback"):
+        SpooltailTaskConsumer(
+            client=client,
+            profile=SpooltailCellProfile("/path/to/cell", "image"),
+            feedback_topic="feedback",
+        )
+
+
+@pytest.mark.asyncio
+async def test_worker_replays_then_follows_feedback_and_publishes_nonterminal_outcomes(client: AsyncMock) -> None:
+    apply_live = asyncio.Event()
+    subscription_closed = asyncio.Event()
+    contexts = []
+    streams = []
+
+    async def subscribe(*args, **kwargs) -> AsyncGenerator[SimpleNamespace]:
+        try:
+            yield SimpleNamespace(kind="ready")
+            yield _delivery("F1")
+            await apply_live.wait()
+            yield _delivery("F2")
+        finally:
+            subscription_closed.set()
+
+    async def handle(task: TaskEnvelope, context: SpooltailTaskContext) -> None:
+        contexts.append(context)
+        feedback = context.feedback()
+        streams.append(feedback)
+        first = await anext(feedback)
+        assert (first.task_id, first.feedback_id, first.payload) == ("task", "F1", {"revision": "F1"})
+        with pytest.raises(RuntimeError, match="Only one feedback iterator"):
+            await anext(context.feedback())
+        await context.publish_feedback_outcome(first.feedback_id, "applied", revision=2)
+        apply_live.set()
+        second = await anext(feedback)
+        assert (second.feedback_id, second.payload) == ("F2", {"revision": "F2"})
+        await context.publish_feedback_outcome(second.feedback_id, "rejected", reason="unsupported_revision")
+
+    client.subscribe = Mock(side_effect=subscribe)
+    worker = SpooltailTaskConsumer(client=client, handler=handle, feedback_topic="updates")
+    async with asyncio.timeout(2):
+        assert await worker.run_once()
+    client.subscribe.assert_called_once_with("updates", "task", after=None)
+    assert subscription_closed.is_set()
+    with pytest.raises(StopAsyncIteration):
+        await anext(streams[0])
+    with pytest.raises(RuntimeError, match="active task attempt"):
+        contexts[0].feedback()
+    with pytest.raises(RuntimeError, match="active task attempt"):
+        await contexts[0].publish_feedback_outcome("F1", "applied")
+
+    published = [call.args for call in client.publish.await_args_list]
+    assert [(topic, event["task_id"], event["status"], event["correlation_id"]) for topic, event in published] == [
+        ("relayna.status", "task", "feedback", "request"),
+        ("relayna.status", "task", "feedback", "request"),
+    ]
+    assert [event["meta"]["spooltail_feedback"] for _, event in published] == [
+        {"feedback_id": "F1", "disposition": "applied", "revision": 2},
+        {"feedback_id": "F2", "disposition": "rejected", "reason": "unsupported_revision"},
+    ]
+    _, _, terminal = client.complete.await_args.args
+    assert terminal["status"] == "completed"
+    assert all(event["attempt_id"] == terminal["attempt_id"] for _, event in published)
+
+
+@pytest.mark.asyncio
+async def test_replacement_attempt_resumes_feedback_from_a_durable_checkpoint(client: AsyncMock) -> None:
+    async def subscribe(*args, **kwargs) -> AsyncGenerator[SimpleNamespace]:
+        yield _delivery("F2")
+
+    async def handle(task: TaskEnvelope, context: SpooltailTaskContext) -> None:
+        assert context.redelivered
+        assert [update.feedback_id async for update in context.feedback(after="F1")] == ["F2"]
+
+    client.claim.return_value.generation = 2
+    client.subscribe = Mock(side_effect=subscribe)
+    worker = SpooltailTaskConsumer(client=client, handler=handle, feedback_topic="updates")
+    assert await worker.run_once()
+    client.subscribe.assert_called_once_with("updates", "task", after="F1")
+
+
+@pytest.mark.asyncio
+async def test_feedback_gap_is_visible_and_handler_can_replay_from_retention_floor(client: AsyncMock) -> None:
+    async def subscribe(topic: str, task_id: str, *, after: str | None) -> AsyncGenerator[SimpleNamespace]:
+        if after is not None:
+            raise _CursorGap()
+        yield _delivery("F2")
+
+    client.subscribe = Mock(side_effect=subscribe)
+    context = SpooltailTaskContext(
+        client, "status", TaskEnvelope(task_id="task"), generation=1, max_retries=0, feedback_topic="updates"
+    )
+    with pytest.raises(_CursorGap) as error:
+        await anext(context.feedback(after="F1"))
+    assert error.value.earliest_event_id == "F2"
+    assert [update.feedback_id async for update in context.feedback()] == ["F2"]
+
+
+@pytest.mark.asyncio
+async def test_lease_loss_closes_a_pending_feedback_read_delegated_by_the_handler(client: AsyncMock) -> None:
+    subscribed = asyncio.Event()
+    subscription_closed = asyncio.Event()
+    readers = []
+
+    async def subscribe(*args, **kwargs) -> AsyncGenerator[SimpleNamespace]:
+        try:
+            yield SimpleNamespace(kind="ready")
+            subscribed.set()
+            await asyncio.Future()
+        finally:
+            subscription_closed.set()
+
+    async def handle(task: TaskEnvelope, context: SpooltailTaskContext) -> None:
+        readers.append(asyncio.ensure_future(anext(context.feedback())))
+        await asyncio.Future()
+
+    async def lose_lease(*args, **kwargs) -> None:
+        await subscribed.wait()
+        raise _StaleLease()
+
+    client.subscribe = Mock(side_effect=subscribe)
+    client.settle.side_effect = lose_lease
+    worker = SpooltailTaskConsumer(client=client, handler=handle, lease_ms=30, feedback_topic="updates")
+    async with asyncio.timeout(2):
+        with pytest.raises(_StaleLease):
+            await worker.run_once()
+        with pytest.raises(StopAsyncIteration):
+            await readers[0]
+    assert subscription_closed.is_set()
+    client.complete.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_feedback_reader_cancellation_releases_the_subscription(client: AsyncMock) -> None:
+    reading = asyncio.Event()
+    subscription_closed = asyncio.Event()
+
+    async def subscribe(*args, **kwargs) -> AsyncGenerator[SimpleNamespace]:
+        try:
+            yield _delivery("F1")
+            reading.set()
+            await asyncio.Future()
+        finally:
+            subscription_closed.set()
+
+    client.subscribe = Mock(side_effect=subscribe)
+    context = SpooltailTaskContext(
+        client, "status", TaskEnvelope(task_id="task"), generation=1, max_retries=0, feedback_topic="updates"
+    )
+    async with asyncio.timeout(2), aclosing(context.feedback()) as feedback:
+        assert (await anext(feedback)).feedback_id == "F1"
+        reader = asyncio.ensure_future(anext(feedback))
+        await reading.wait()
+        reader.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await reader
+    assert subscription_closed.is_set()
+
+
+@pytest.mark.parametrize("data", [{"task_id": "other"}, {"event_id": "other"}, {"payload": ["invalid"]}])
+@pytest.mark.asyncio
+async def test_invalid_feedback_record_is_not_delivered(client: AsyncMock, data: dict[str, object]) -> None:
+    async def subscribe(*args, **kwargs) -> AsyncGenerator[SimpleNamespace]:
+        delivery = _delivery("F1")
+        delivery.data.update(data)
+        yield delivery
+
+    client.subscribe = Mock(side_effect=subscribe)
+    context = SpooltailTaskContext(
+        client, "status", TaskEnvelope(task_id="task"), generation=1, max_retries=0, feedback_topic="updates"
+    )
+    with pytest.raises(ValueError, match="invalid task feedback record"):
+        await anext(context.feedback())
+
+
+@pytest.mark.asyncio
+async def test_feedback_operations_require_configuration(client: AsyncMock) -> None:
+    context = SpooltailTaskContext(client, "status", TaskEnvelope(task_id="task"), generation=1, max_retries=0)
+    with pytest.raises(RuntimeError, match="feedback is disabled"):
+        context.feedback()
+    with pytest.raises(RuntimeError, match="feedback is disabled"):
+        await context.publish_feedback_outcome("F1", "applied")
+    client.subscribe.assert_not_called()
+    client.publish.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("feedback_id", "disposition", "revision", "reason", "error"),
+    [
+        ("", "applied", None, None, "feedback_id"),
+        ("日" * 100, "applied", None, None, "feedback_id"),
+        ("bad\nid", "applied", None, None, "feedback_id"),
+        ("F1", "unknown", None, None, "disposition"),
+        ("F1", "applied", True, None, "revision"),
+        ("F1", "rejected", None, "x" * 257, "reason"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_feedback_outcomes_reject_invalid_metadata(
+    client: AsyncMock, feedback_id, disposition, revision, reason, error
+) -> None:
+    context = SpooltailTaskContext(
+        client, "status", TaskEnvelope(task_id="task"), generation=1, max_retries=0, feedback_topic="updates"
+    )
+    with pytest.raises(ValueError, match=error):
+        await context.publish_feedback_outcome(feedback_id, disposition, revision=revision, reason=reason)
+    client.publish.assert_not_awaited()

@@ -100,10 +100,9 @@ Definitions:
 
 ## Compatibility Boundary
 
-Compatibility boundary: `v1.4.11` production freeze. Backpressure signals are
-primarily additive, but route response shapes, status metadata, metric names,
-and policy behavior are compatibility-sensitive. Use `$production-freeze-guard`
-and `$implementation-strategy` before editing code.
+Backpressure signals are primarily additive. Assess route response shapes,
+status metadata, metric names, and policy behavior against the latest release
+tag using `$implementation-strategy` before editing code.
 
 Default compatibility posture: expose additive optional fields and new routes
 without altering existing health semantics. Do not use signals to throttle work

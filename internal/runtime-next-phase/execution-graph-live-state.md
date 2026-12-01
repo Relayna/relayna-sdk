@@ -21,7 +21,7 @@ will likely happen next.
 ## Progress
 
 - [x] (2026-05-20) Created future implementation plan.
-- [ ] Confirm freeze boundary and implementation strategy before code changes.
+- [ ] Confirm the released compatibility boundary and implementation strategy.
 - [ ] Inventory current execution graph events, summaries, API routes, and
   Studio views.
 - [ ] Define live graph state transitions and event inputs.
@@ -79,10 +79,9 @@ Definitions:
 
 ## Compatibility Boundary
 
-Compatibility boundary: `v1.4.11` production freeze. Live graph state can alter
-route response shapes, status interpretation, and Studio API/type contracts.
-Use `$production-freeze-guard` and `$implementation-strategy` before editing
-code.
+Live graph state can alter route response shapes, status interpretation, and
+Studio API/type contracts. Use `$implementation-strategy` to assess these
+changes against the latest release tag before editing code.
 
 Default compatibility posture: keep existing graph nodes, edges, and summaries
 stable. Add optional `state`, `state_reason`, `updated_at`, and related fields

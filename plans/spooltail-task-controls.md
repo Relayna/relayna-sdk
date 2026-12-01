@@ -1,0 +1,65 @@
+# Spooltail task feedback and cancellation
+
+This ExecPlan follows [PLANS.md](../PLANS.md). Keep Progress, Surprises & Discoveries, Decision Log, and Outcomes & Retrospective current as the work proceeds.
+
+## Purpose / Big Picture
+
+An application should be able to submit a task, request a stop for that task, and send new requirements while watching it run. A Relayna worker should use the original task ID to recover accepted requests and report how it handled them. Relayna SDK issues [#1](https://github.com/Relayna/relayna-sdk/issues/1) and [#2](https://github.com/Relayna/relayna-sdk/issues/2) track this work.
+
+## Progress
+
+- [x] (2026-12-01) Read the two open issues and checked the SDK, broker, and Cell contracts.
+- [x] (2026-12-01) Received approval for opt-in Spooltail APIs and removal of repository freeze protection.
+- [x] (2026-12-01) Implemented request submission, capability discovery, and authenticated WebSocket access.
+- [x] (2026-12-01) Implemented isolated-process cancellation, feedback replay and outcomes, and client reconnect handling.
+- [x] (2026-12-01) Passed the SDK verification stack and end-to-end checks with the preview broker. Prepared one SDK pull request covering both issues.
+
+## Surprises & Discoveries
+
+Spooltail's merged terminal cancellation support allows recording `cancelled` while settling the lease. Spooltail PR #17 adds a broker cancellation RPC for graceful intent. Its record has no mode field. PR #18 adds `send_control`, which can atomically store a payload with a fixed ID and reject changes to an existing request.
+
+The Cell launcher can leave its workload running when the launcher itself is killed. The existing exchange establishes the Cell workload identity only in the final response. An SDK-supervised isolated process can provide a stop guarantee for its own process within the worker's lifetime.
+
+The starting SDK test run covers 97.91% of lines. The former whole-percent display rounds this to 98%.
+
+## Decision Log
+
+- 2026-12-01, Codex. Keep the existing client and empty-body graceful path available. When an atomic graceful broker RPC is supported, use it. Opt-in cancellation modes use the preview broker's atomic control operation and a single stable `cancel` event ID for all modes.
+- 2026-12-01, Codex. Keep the browser-facing feedback gateway on the SDK service. The service supplies an authorization callback and deployment-owned topic names. The broker connection stays within the trusted deployment boundary.
+- 2026-12-01, Codex. Limit hard cancellation to the new SDK-supervised process profile, with graceful support retained for local handlers and Cell. Follow the user's explicit instruction to remove freeze protection and retain the general compatibility guidance.
+
+## Outcomes & Retrospective
+
+The SDK suite passed on Python 3.13 and 3.14 with 837 tests passing, 17 skipped, and 98.16% line coverage. The preview-broker suite passed 56 tests, including verified hard and automatic cancellation, status and SSE agreement, task-scoped feedback authorization, reconnect after receipt loss, and replay on a replacement worker after an abrupt broker restart. Distribution and strict documentation builds passed. Extended modes and feedback require a broker that supports `send_control`. Graceful-only services can continue on the legacy broker contract.
+
+## Context and Orientation
+
+In the Relayna SDK worktree, `src/relayna/spooltail/fastapi.py` exposes submission, status, history, and SSE. `src/relayna/spooltail/worker.py` runs a task under a renewable broker lease. `src/relayna/spooltail/profiles.py` adapts local handlers and the Cell launcher. Spooltail stores one work event per task, retained status events, and optional task-specific control records. The Python gRPC client reads and settles work. The independent WebSocket endpoint can carry status and feedback on one socket.
+
+## Compatibility Boundary
+
+The latest SDK release is `sdk-v1.14.0`. Preserve the existing task/status records, optional backend installation, and standalone graceful cancellation contract. Treat a retained cancellation record with no mode payload as graceful. Keep feature activation on the Spooltail service and worker configuration.
+
+## Plan of Work
+
+Add a deployment-owned cancellation mode policy to the Spooltail router and a grace period to its worker. Connect hard and auto stops to a runtime that can verify process exit. Add an optional WebSocket client, an authenticated service relay, and worker APIs for ordered feedback and correlated status outcomes. Add unit tests for invalid commands, tenant access, disconnection, stop races, and expired cursors. Exercise supported paths against the preview broker.
+
+## Concrete Steps
+
+Run `make sync`, `bash .codex/skills/code-change-verification/scripts/run.sh`, `make coverage`, and `uv run coverage report --precision=2 --fail-under=98.01` from the SDK worktree. Test the upstream preview binary at commit `512c1df7f79e6e0b0bc8a8a5a82536e8871993ee` with local HTTP/WebSocket and gRPC listeners. Use the existing optional Spooltail installer for legacy client tests.
+
+## Validation and Acceptance
+
+The SDK suite must pass with measured line coverage above 98%. Verify graceful cancellation and both process stop modes, 202 acceptance with repeat and conflict behavior, tenant-scoped feedback authorization, interleaved status and control receipts, reconnect using the independent status cursor, feedback replay, and worker outcomes through task history. Browser writes must respect the service Origin and Host policy. Document the preview broker and the process lifetime boundary.
+
+## Idempotence and Recovery
+
+Re-run verification against fresh test tasks or a fresh broker data directory. Retried requests reuse their original event IDs and bodies. Supervisors persist their checkpoint only after they can recover or deduplicate the effect. The status history exposes broker acceptance and worker outcomes independently.
+
+## Artifacts and Notes
+
+The issue PR will include SDK changes, documentation, and regression tests. The preview broker checkout and its runtime data remain local fixtures.
+
+## Interfaces and Dependencies
+
+The existing Spooltail gRPC client remains the worker transport. The optional `spooltail` SDK extra provides the WebSocket client transport. Advanced cancellation and feedback require an atomic `send_control`-capable broker. The SDK service uses a trusted broker WebSocket URL and an authorization callback for external users.
