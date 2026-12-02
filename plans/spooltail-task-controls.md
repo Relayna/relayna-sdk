@@ -16,6 +16,7 @@ An application should be able to submit a task, request a stop for that task, an
 - [x] (2026-12-02) Added an active-attempt API for one retained feedback page so Tara2 can reconcile before subscribing to live updates.
 - [x] (2026-12-02) Passed focused, full-suite, and disposable-broker tests for retained history and built a local SDK wheel for Tara2.
 - [x] (2026-12-02) Implemented and verified the SDK binding for the broker's lease-fenced feedback seal and built a local integration wheel.
+- [x] (2026-12-02) Documented Spooltail infrastructure and verified the runnable report steering example with the pinned preview broker and native client.
 
 ## Surprises & Discoveries
 
@@ -36,6 +37,7 @@ Reading retained feedback and writing an external artifact leave time for anothe
 - 2026-12-01, Codex. Limit hard cancellation to the new SDK-supervised process profile, with graceful support retained for local handlers and Cell. Follow the user's explicit instruction to remove freeze protection and retain the general compatibility guidance.
 - 2026-12-02, Codex. Expose one validated page through `SpooltailTaskContext.feedback_history`. Both feedback reads use the existing broker record shape. The page read stays independent of any open iterator, and the caller can resume the iterator after the page's last feedback ID. The addition builds on the unreleased feedback APIs after `sdk-v1.14.0` and preserves the worker settlement path.
 - 2026-12-02, Codex. Add an opt-in context method backed by the agreed native seal operation. Preserve the released `sdk-v1.14.0` path for legacy native clients and unsealed work by sending the completion keyword only on sealed successes. The broker owns seal durability and admission. Application handlers own feedback reconciliation and idempotent external writes.
+- 2026-12-02, Codex. Use a single-process report demo with a real loopback broker so readers can follow submission, lease execution, live progress, steering receipts, and atomic finalization without application-specific infrastructure.
 
 ## Outcomes & Retrospective
 
@@ -44,6 +46,8 @@ The SDK suite passed on Python 3.13 and 3.14 with 837 tests passing, 17 skipped,
 The retained-history follow-up passed 848 SDK tests with 17 skipped and 98.16% line coverage. The focused tests passed on Python 3.13. The disposable broker restart test passed with native client 0.0.1 from source and with the built Relayna wheel installed alongside Tara2's released native client 0.0.5. It verified the exclusive cursor, retention gap reporting, and live delivery after the final retained ID.
 
 The feedback-seal follow-up passed 855 SDK tests with 18 skipped and 98.16% line coverage. The installed wheel passed focused tests on Python 3.13. A disposable broker and native client built from a snapshot of the coordinated changes passed both live restart tests, including recovery of the same finalization ID after the broker restarted and a replacement worker claimed the parent.
+
+The report example ran against Spooltail commit `49f94f7c51ba0c97785cce0b2402ef6cc34543ec`. It printed the broker receipt, the worker's applied outcome, and the path to a sealed report titled `Weekly metrics`. An exact retry reused the same file and a different payload under the same finalization ID was rejected.
 
 ## Context and Orientation
 

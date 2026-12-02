@@ -28,6 +28,20 @@ SPOOLTAIL_DATA=./data \
 
 The examples use plaintext on loopback. For TLS, set `SPOOLTAIL_GRPC_TLS=on` on the broker and configure `SPOOLTAIL_GRPC_TLS_CERT` and `SPOOLTAIL_GRPC_TLS_KEY`. Leave the client's `tls` at its default of `True` and pass the trusted CA as PEM bytes using `root_certificates` if needed. This broker revision supports server TLS and has no client authentication. Use a trusted network.
 
+## Use Spooltail as infrastructure
+
+Spooltail stores the task, its work lease, and its status history. A service can submit tasks over gRPC with `spooltail_task_event()` or over HTTP with the SDK router. Workers use gRPC to claim, renew, and settle leases. Use `run_once()` for a one-delivery job or `run_forever()` for a resident worker. A successful worker settlement commits the terminal result to the status topic, where another process can retrieve it after the worker exits.
+
+| Configure | Purpose |
+| --- | --- |
+| `SPOOLTAIL_DATA` | Broker journal and index directory. Mount persistent storage here to recover records and leases after a broker restart. |
+| `SPOOLTAIL_GRPC_LISTEN` | Native client endpoint for task submission, workers, status history, and feedback history. The example uses port `7443`. |
+| `SPOOLTAIL_LISTEN` | HTTP and WebSocket listener. The example uses port `7474` and connects to `/ws` for progress and steering. |
+| Work topic and worker group | Keep these names stable across worker deployments so replacements can reclaim existing work. Workers that share a group compete for the same claims. |
+| Status and feedback topics | Configure a distinct topic for each. Retain their records through the expected worker recovery window. Steering is opt-in per service. |
+
+The producer, worker, and progress client can run independently. Keep the broker endpoints private and expose the SDK service when callers need authenticated access. See [submit tasks over HTTP](#submit-tasks-over-http) and [send live feedback](#send-live-feedback).
+
 ## Run a worker and submit tasks
 
 Use the same broker target, task topic, and status topic in publishers, workers, and status readers. Workers in the same group share task claims. Separate groups receive independent deliveries for the same task topic, so use one group for workers that are meant to compete. Use distinct topic pairs to isolate applications.
@@ -229,6 +243,42 @@ async def translate(task, context):
 ```
 
 Feedback outcomes are nonterminal `feedback` events with `meta.spooltail_feedback` containing the ID, an `applied` or `rejected` disposition, and optional revision and reason. Use caller-safe reason codes. The status history retains outcomes independently of broker receipts. A crash between an effect, publication, and checkpointing can repeat an outcome, so deduplicate on the same feedback ID.
+
+### Run the steering example
+
+`examples/spooltail_steering.py` generates a JSON report. A client watches the task progress and changes the title while the worker holds the lease. The worker resolves retained updates, seals feedback at the last resolved ID, and writes the report using the finalization ID as its idempotency key. The example needs the Relayna SDK revision with `seal_feedback()` and the Spooltail broker and native Python client at the following preview revision. [Spooltail feedback seal preview](https://github.com/Relayna/relayna-spooltail/commit/49f94f7c51ba0c97785cce0b2402ef6cc34543ec)
+
+Build and start the preview broker in one terminal. Use a new checkout directory for `SPOOLTAIL_SRC`.
+
+```bash
+export SPOOLTAIL_SRC="$HOME/spooltail-steering-preview"
+git clone https://github.com/Relayna/relayna-spooltail.git "$SPOOLTAIL_SRC"
+git -C "$SPOOLTAIL_SRC" fetch origin refs/pull/18/head
+git -C "$SPOOLTAIL_SRC" checkout --detach 49f94f7c51ba0c97785cce0b2402ef6cc34543ec
+cargo build --release --locked --manifest-path "$SPOOLTAIL_SRC/Cargo.toml"
+
+SPOOLTAIL_DATA="$SPOOLTAIL_SRC/steering-data" \
+  SPOOLTAIL_LISTEN=127.0.0.1:7474 \
+  SPOOLTAIL_GRPC_LISTEN=127.0.0.1:7443 \
+  SPOOLTAIL_GRPC_TLS=off \
+  "$SPOOLTAIL_SRC/target/release/spooltail"
+```
+
+In another terminal, work from the Relayna SDK checkout and set `SPOOLTAIL_SRC` to that same broker checkout. The `--with` argument installs the compatible native 0.0.6 client for this run.
+
+```bash
+export SPOOLTAIL_SRC="$HOME/spooltail-steering-preview"
+export RELAYNA_REPORT_DIR="$(mktemp -d)"
+uv run --extra spooltail --with "$SPOOLTAIL_SRC/python" python examples/spooltail_steering.py
+```
+
+The script prints three separate results.
+
+1. A broker receipt for `title-1` with its journal offset.
+2. A worker outcome with `feedback_id` set to `title-1` and `disposition` set to `applied`.
+3. The completed result with title `Weekly metrics`, count `3`, total `21`, and the path to the JSON report.
+
+The script uses dedicated topics per run and a process-local event to time the example update. In a deployed service, configure stable topic names, authorize callers through the service WebSocket, and apply feedback at your workload's own checkpoints. Use durable application state for inputs that cannot be reconstructed from broker history. If replacement workers can run on different hosts, use shared artifact storage with a conditional create keyed by the finalization ID.
 
 ### Run the reference service
 
