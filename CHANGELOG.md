@@ -13,7 +13,7 @@ All notable changes to this project will be documented in this file.
 - Page through retained feedback in a leased handler, then publish an applied or
   rejected outcome. Use `seal_feedback()` to close admission before writing the
   output. Reuse the finalization ID for idempotent output writes across attempts.
-- Select cooperative, graceful, or hard cancellation according to the Spooltail
+- Select graceful, hard, or automatic cancellation according to the Spooltail
   execution profile. Hard cancellation can stop a supported supervised process.
 - Run the [Spooltail steering example](docs/spooltail.md#run-the-steering-example)
   to see feedback change a report while a worker holds the original lease.
@@ -21,7 +21,8 @@ All notable changes to this project will be documented in this file.
 ### Compatibility
 
 - Feedback sealing requires the Spooltail 0.0.7 broker and Python client.
-  Existing unsealed tasks keep their completion behavior.
+  `relayna-install-spooltail` installs the published 0.0.7 wheel and checks its
+  SHA-256 digest. Existing unsealed tasks keep their completion behavior.
 
 ## SDK 1.14.0 - 2026-11-28
 

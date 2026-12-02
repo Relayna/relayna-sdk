@@ -14,9 +14,9 @@ Install Relayna into your application environment. With `uv` and an authenticate
 relayna-install-spooltail
 ```
 
-The command downloads the official `relayna-spooltail` 0.0.1 wheel, verifies its SHA-256 digest, and installs it into the Python environment that runs the command. For automated deployment, run it after your environment sync and supply `GH_TOKEN` with read access to the Spooltail repository's contents. [Spooltail SDK release](https://github.com/sarattha/relayna-spooltail/releases/tag/v0.0.1)
+The command downloads the official `relayna-spooltail` 0.0.7 wheel, verifies its SHA-256 digest, and installs it into the Python environment that runs the command. For automated deployment, run it after your environment sync and supply `GH_TOKEN` with read access to the Spooltail repository's contents. [Spooltail SDK release](https://github.com/Relayna/relayna-spooltail/releases/tag/v0.0.7)
 
-Enable the broker's gRPC listener. The snippet below assumes the broker has been built with `cargo build --release --locked` from the Spooltail `v0.0.1` tag and runs on the same host as your application.
+Enable the broker's gRPC listener. The snippet below assumes the broker has been built with `cargo build --release --locked` from the Spooltail `v0.0.7` tag and runs on the same host as your application.
 
 ```bash
 SPOOLTAIL_DATA=./data \
@@ -131,7 +131,7 @@ Pass `task_topic` and `service` to `create_spooltail_status_router` to enable `P
 
 ### Cancel a task
 
-With a broker that supports terminal `cancelled` completion, such as Spooltail 0.0.6, configure a separate `cancel_topic` on both the SDK router and every worker. The reference service reads it from `RELAYNA_CANCEL_TOPIC`. Keep it distinct from the work and status topics. The official Python client 0.0.1 can use the upgraded broker with its existing native API.
+With a broker that supports terminal `cancelled` completion, configure a separate `cancel_topic` on both the SDK router and every worker. The reference service reads it from `RELAYNA_CANCEL_TOPIC`. Keep it distinct from the work and status topics.
 
 `POST /tasks/{task_id}/cancel` accepts an empty request body and returns HTTP 202 with `{"task_id": "..."}` after durable acceptance of the cancellation intent. It returns 404 for an unknown task and 409 if terminal status was observed before acceptance. Equivalent requests before settlement share one intent. The worker checks for intent before and during a handler, lets the handler clean up, and completes its lease with terminal `cancelled`. Read latest status to see the winning result when cancellation races normal completion. SSE also terminates on delivery of `cancelled`. Async local handlers should yield during long-running work and use `finally` for cleanup.
 
@@ -147,7 +147,7 @@ In Python, call `await request_spooltail_cancellation(http, task_id, mode="auto"
 | `hard` | Skips queued work or sends `SIGKILL` to a running `SpooltailProcessProfile` child. The worker confirms exit before committing `cancelled`. |
 | `auto` | Starts with `SIGTERM` on the process profile and escalates after `cancel_grace_seconds` if the child is still running. A local handler only supports cooperative cleanup. |
 
-Opt in by installing `relayna[spooltail]` alongside the native gRPC client. Use a broker with atomic `send_control`, previewed in [Spooltail PR #18](https://github.com/Relayna/relayna-spooltail/pull/18). Pass its trusted `ws://` or `wss://` `/ws` URL as `spooltail_ws_url`, a dedicated `cancel_topic`, and `cancel_modes=("graceful", "hard", "auto")` to the router. Configure every worker for that service with the same cancellation topic and a supported execution profile. The WebSocket endpoint is independent of the gRPC target. Standalone graceful cancellation prefers the broker's cancellation RPC when supported by both the installed native client and the broker, and otherwise uses the legacy intent append.
+Opt in by installing `relayna[spooltail]` alongside the native gRPC client. Use a broker with atomic `send_control`, such as Spooltail 0.0.7. Pass its trusted `ws://` or `wss://` `/ws` URL as `spooltail_ws_url`, a dedicated `cancel_topic`, and `cancel_modes=("graceful", "hard", "auto")` to the router. Configure every worker for that service with the same cancellation topic and a supported execution profile. The WebSocket endpoint is independent of the gRPC target. Standalone graceful cancellation prefers the broker's cancellation RPC when supported by both the installed native client and the broker, and otherwise uses the legacy intent append.
 
 Extended requests atomically store their mode under event ID `cancel`. The first mode wins. Retrying the same mode returns the original acceptance while the broker retains the work and request. A different mode returns HTTP 409. If HTTP 503 reports uncertain delivery, repeat the request with the same mode. After HTTP 202, read task status or SSE for the final outcome. A normal completion can win the race. An older retained cancellation intent without a mode is treated as graceful.
 
@@ -168,7 +168,7 @@ worker = SpooltailTaskConsumer(
 
 ### Send live feedback
 
-Install `relayna[spooltail]` and run a broker that supports `send_control` from [Spooltail PR #18](https://github.com/Relayna/relayna-spooltail/pull/18). Add a distinct `feedback_topic` to your worker and to `create_spooltail_status_router`. Configure the router with the broker's `spooltail_ws_url` and an async `authorize_feedback(websocket, task_id)` callback. The callback must authenticate the caller and verify access to the configured service and task in the caller's tenant. Enable the gateway only for services whose workers handle feedback.
+Install `relayna[spooltail]` and run a broker that supports `send_control`, such as Spooltail 0.0.7. Add a distinct `feedback_topic` to your worker and to `create_spooltail_status_router`. Configure the router with the broker's `spooltail_ws_url` and an async `authorize_feedback(websocket, task_id)` callback. The callback must authenticate the caller and verify access to the configured service and task in the caller's tenant. Enable the gateway only for services whose workers handle feedback.
 
 The configured router advertises `spooltail.feedback.v1` and exposes `/tasks/{task_id}/feedback/ws`. The gateway permits subscriptions to that task's status and control messages for its configured work, status, and feedback topics. Browser writes require a matching Origin and Host at the gateway. The gateway then connects to the configured broker as a service. Keep the broker listener private. Existing `/events` SSE clients can continue to read progress. Cell and the single-exchange process profile do not accept live feedback. A local async handler or supervisor can apply changes on its own execution channel.
 
@@ -246,15 +246,13 @@ Feedback outcomes are nonterminal `feedback` events with `meta.spooltail_feedbac
 
 ### Run the steering example
 
-`examples/spooltail_steering.py` generates a JSON report. A client watches the task progress and changes the title while the worker holds the lease. The worker resolves retained updates, seals feedback at the last resolved ID, and writes the report using the finalization ID as its idempotency key. The commands below pin the Spooltail 0.0.7 source for both the broker and the native Python client.
+`examples/spooltail_steering.py` generates a JSON report. A client watches the task progress and changes the title while the worker holds the lease. The worker resolves retained updates, seals feedback at the last resolved ID, and writes the report using the finalization ID as its idempotency key. The commands below use the Spooltail 0.0.7 broker and its published native Python wheel.
 
-Build and start the preview broker in one terminal. Use a new checkout directory for `SPOOLTAIL_SRC`.
+Build and start the broker in one terminal. Use a new checkout directory for `SPOOLTAIL_SRC`.
 
 ```bash
-export SPOOLTAIL_SRC="$HOME/spooltail-steering-preview"
-git clone https://github.com/Relayna/relayna-spooltail.git "$SPOOLTAIL_SRC"
-git -C "$SPOOLTAIL_SRC" fetch origin refs/pull/18/head
-git -C "$SPOOLTAIL_SRC" checkout --detach 04cdd8bab2c50de55a9df7033059ceda68387463
+export SPOOLTAIL_SRC="$HOME/spooltail-0.0.7"
+git clone --branch v0.0.7 https://github.com/Relayna/relayna-spooltail.git "$SPOOLTAIL_SRC"
 cargo build --release --locked --manifest-path "$SPOOLTAIL_SRC/Cargo.toml"
 
 SPOOLTAIL_DATA="$SPOOLTAIL_SRC/steering-data" \
@@ -264,12 +262,13 @@ SPOOLTAIL_DATA="$SPOOLTAIL_SRC/steering-data" \
   "$SPOOLTAIL_SRC/target/release/spooltail"
 ```
 
-In another terminal, work from the Relayna SDK 1.15.0 checkout and set `SPOOLTAIL_SRC` to that same broker checkout. Use Spooltail 0.0.7 for both the broker and native Python client. The `--with` argument installs the client from the broker checkout for this run.
+In another terminal, work from the Relayna SDK 1.15.0 checkout. Use `--no-sync` after installing the native wheel so `uv` leaves it in the environment.
 
 ```bash
-export SPOOLTAIL_SRC="$HOME/spooltail-steering-preview"
 export RELAYNA_REPORT_DIR="$(mktemp -d)"
-uv run --extra spooltail --with "$SPOOLTAIL_SRC/python" python examples/spooltail_steering.py
+uv sync --extra spooltail
+uv run --no-sync relayna-install-spooltail
+uv run --no-sync python examples/spooltail_steering.py
 ```
 
 The script prints three separate results.
@@ -341,14 +340,14 @@ SPOOLTAIL_TEST_TARGET=127.0.0.1:7443 make test-spooltail
 
 Set `SPOOLTAIL_TEST_CANCEL=1` as well when running against a cancellation-capable broker.
 
-To exercise the extended modes and feedback, run the preview broker and set its two endpoints and source checkout path.
+To exercise the extended modes and feedback, run the 0.0.7 broker and set its two endpoints and binary path.
 
 ```bash
 SPOOLTAIL_TEST_TARGET=127.0.0.1:7443 \
   SPOOLTAIL_TEST_WS_URL=ws://127.0.0.1:7474/ws \
   SPOOLTAIL_TEST_BROKER_BINARY=/path/to/relayna-spooltail/target/release/spooltail \
-  uv run --with /path/to/relayna-spooltail/python --with uvicorn pytest \
-  tests/test_spooltail_live_cancellation.py tests/test_spooltail_live_feedback.py
+  uv run --isolated --locked --extra dev --with uvicorn sh -ec \
+  'relayna-install-spooltail; python -m pytest tests/test_spooltail_live_cancellation.py tests/test_spooltail_live_feedback.py'
 ```
 
 The broker binary path enables the test that starts and restarts its own broker against a temporary journal.
@@ -356,17 +355,9 @@ The broker binary path enables the test that starts and restarts its own broker 
 ## Retry a failed task or replay a dead letter
 
 Enable recovery on a private SDK operator service with `recovery_enabled=True` or set
-`RELAYNA_SPOOLTAIL_RECOVERY=on` for the reference service. Use the portable native
-Spooltail Python client from the cancellation-capable broker source, which
-implements topic replay. For the current candidate, install it from the
-Spooltail source checkout used to build the broker.
-
-```bash
-uv pip install /path/to/relayna-spooltail/python
-```
-
-The original 0.0.1 release wheel can run workers and perform task-specific reads.
-Topic-wide failure enumeration requires the newer client.
+`RELAYNA_SPOOLTAIL_RECOVERY=on` for the reference service. Install the native
+Spooltail 0.0.7 wheel with `relayna-install-spooltail` to use topic replay and
+enumerate retained failures.
 
 Studio's **Failed Tasks** page can read the retained failure, submit a retry,
 and open the resulting task. SDK services advertise the existing failed-task

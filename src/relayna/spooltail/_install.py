@@ -7,10 +7,10 @@ from subprocess import CalledProcessError, run
 from sys import executable
 from tempfile import TemporaryDirectory
 
-_REPOSITORY = "sarattha/relayna-spooltail"
-_SDK_VERSION = "0.0.1"
+_REPOSITORY = "Relayna/relayna-spooltail"
+_SDK_VERSION = "0.0.7"
 _WHEEL = f"relayna_spooltail-{_SDK_VERSION}-py3-none-any.whl"
-_WHEEL_SHA256 = "3076a0e4d1d6d6c974b5368be12b50ac974e2771d501d4607122f44b0675fd46"
+_WHEEL_SHA256 = "e6550517f60c6a7da9f1123ad6245285c72fe7f3286585ca28c5bfc3842342e5"
 
 
 def main() -> None:
