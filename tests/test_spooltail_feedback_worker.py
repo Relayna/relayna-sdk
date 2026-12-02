@@ -21,6 +21,10 @@ class _StaleLease(Exception):
     pass
 
 
+class _FeedbackPending(Exception):
+    pass
+
+
 def _delivery(feedback_id: str) -> SimpleNamespace:
     return SimpleNamespace(
         kind="status",
@@ -31,7 +35,11 @@ def _delivery(feedback_id: str) -> SimpleNamespace:
 
 @pytest.fixture
 def client(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
-    sdk = SimpleNamespace(SettlementAction=SimpleNamespace(RENEW="renew"))
+    sdk = SimpleNamespace(
+        SettlementAction=SimpleNamespace(RENEW="renew"),
+        StaleLeaseError=_StaleLease,
+        FeedbackPendingError=_FeedbackPending,
+    )
     monkeypatch.setitem(sys.modules, "relayna_spooltail", sdk)
     connection = AsyncMock()
     connection.latest.return_value = None
@@ -355,10 +363,138 @@ async def test_feedback_operations_require_configuration(client: AsyncMock) -> N
     with pytest.raises(RuntimeError, match="feedback is disabled"):
         await context.feedback_history()
     with pytest.raises(RuntimeError, match="feedback is disabled"):
+        await context.seal_feedback()
+    with pytest.raises(RuntimeError, match="feedback is disabled"):
         await context.publish_feedback_outcome("F1", "applied")
     client.subscribe.assert_not_called()
     client.history.assert_not_awaited()
+    client.seal_feedback.assert_not_awaited()
     client.publish.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_feedback_seal_requires_worker_lease(client: AsyncMock) -> None:
+    context = SpooltailTaskContext(
+        client, "status", TaskEnvelope(task_id="task"), generation=1, max_retries=0, feedback_topic="updates"
+    )
+    with pytest.raises(RuntimeError, match="active work lease"):
+        await context.seal_feedback()
+    client.seal_feedback.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_pending_feedback_can_be_reconciled_under_same_lease_before_sealing(client: AsyncMock) -> None:
+    pending = _FeedbackPending()
+    client.seal_feedback.side_effect = [pending, "finalize-task"]
+    client.history.return_value = [SimpleNamespace(event=_delivery("F1").data)]
+    contexts = []
+
+    async def handle(task: TaskEnvelope, context: SpooltailTaskContext) -> None:
+        contexts.append(context)
+        with pytest.raises(_FeedbackPending) as raised:
+            await context.seal_feedback()
+        assert raised.value is pending
+        [update] = await context.feedback_history()
+        await context.publish_feedback_outcome(update.feedback_id, "applied")
+        assert await context.seal_feedback(after=update.feedback_id) == "finalize-task"
+        await context.publish_status(status="completed", result={"artifact": "ready"})
+
+    worker = SpooltailTaskConsumer(client=client, handler=handle, status_topic="status", feedback_topic="updates")
+    assert await worker.run_once()
+
+    lease = client.claim.return_value
+    client.claim.assert_awaited_once()
+    assert [call.args for call in client.seal_feedback.await_args_list] == [(lease, "status", "updates")] * 2
+    assert [call.kwargs for call in client.seal_feedback.await_args_list] == [{"after": None}, {"after": "F1"}]
+    client.complete.assert_awaited_once()
+    assert client.complete.await_args.args[:2] == (lease, "status")
+    assert client.complete.await_args.args[2]["result"] == {"artifact": "ready"}
+    assert client.complete.await_args.kwargs == {"finalization_id": "finalize-task"}
+    client.settle.assert_not_awaited()
+    with pytest.raises(RuntimeError, match="active task attempt"):
+        await contexts[0].seal_feedback(after="F1")
+    assert client.seal_feedback.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_seal_lease_loss_skips_retry_and_terminal_settlement(client: AsyncMock) -> None:
+    expired = _StaleLease()
+    client.seal_feedback.side_effect = expired
+
+    async def handle(task: TaskEnvelope, context: SpooltailTaskContext) -> None:
+        await context.seal_feedback(after="F1")
+
+    worker = SpooltailTaskConsumer(client=client, handler=handle, feedback_topic="updates")
+    with pytest.raises(_StaleLease) as raised:
+        await worker.run_once()
+    assert raised.value is expired
+    client.complete.assert_not_awaited()
+    client.settle.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_sealed_completion_retries_identical_request(client: AsyncMock, monkeypatch: pytest.MonkeyPatch) -> None:
+    unconfirmed = ConnectionError()
+    monkeypatch.setattr("relayna.spooltail.worker._is_transient", lambda error: error is unconfirmed)
+    client.seal_feedback.return_value = "finalize-task"
+    client.complete.side_effect = [unconfirmed, None]
+
+    async def handle(task: TaskEnvelope, context: SpooltailTaskContext) -> None:
+        await context.seal_feedback()
+
+    worker = SpooltailTaskConsumer(client=client, handler=handle, feedback_topic="updates")
+    assert await worker.run_once()
+    first, second = client.complete.await_args_list
+    assert first == second
+    assert first.args[2]["status"] == "completed"
+    assert first.kwargs == {"finalization_id": "finalize-task"}
+    client.seal_feedback.assert_awaited_once()
+
+
+@pytest.mark.parametrize("status", ["failed", "cancelled"])
+@pytest.mark.asyncio
+async def test_sealed_non_success_uses_existing_completion_request(client: AsyncMock, status: str) -> None:
+    client.seal_feedback.return_value = "finalize-task"
+
+    async def handle(task: TaskEnvelope, context: SpooltailTaskContext) -> None:
+        await context.seal_feedback()
+        await context.publish_status(status=status)
+
+    worker = SpooltailTaskConsumer(client=client, handler=handle, cancel_topic="cancel", feedback_topic="updates")
+    assert await worker.run_once()
+    client.complete.assert_awaited_once()
+    assert client.complete.await_args.args[2]["status"] == status
+    assert client.complete.await_args.kwargs == {}
+
+
+@pytest.mark.asyncio
+async def test_cancellation_intent_still_interrupts_a_sealed_handler(client: AsyncMock) -> None:
+    sealed = asyncio.Event()
+    cleaned_up = asyncio.Event()
+    client.seal_feedback.return_value = "finalize-task"
+
+    async def latest(topic: str, task_id: str) -> SimpleNamespace | None:
+        if not sealed.is_set() and client.latest.await_count == 1:
+            return None
+        await sealed.wait()
+        return SimpleNamespace(event={"task_id": task_id, "event_id": "cancel"})
+
+    async def handle(task: TaskEnvelope, context: SpooltailTaskContext) -> None:
+        await context.seal_feedback()
+        sealed.set()
+        try:
+            await asyncio.Future()
+        finally:
+            cleaned_up.set()
+
+    client.latest.side_effect = latest
+    worker = SpooltailTaskConsumer(client=client, handler=handle, cancel_topic="cancel", feedback_topic="updates")
+    async with asyncio.timeout(2):
+        assert await worker.run_once()
+    assert cleaned_up.is_set()
+    client.complete.assert_awaited_once()
+    assert client.complete.await_args.args[2]["status"] == "cancelled"
+    assert client.complete.await_args.kwargs == {}
 
 
 @pytest.mark.parametrize(

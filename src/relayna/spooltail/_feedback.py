@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any, Literal, TypeGuard
 from unicodedata import category
 
 if TYPE_CHECKING:
-    from relayna_spooltail import Delivery, SpooltailClient  # ty: ignore[unresolved-import]
+    from relayna_spooltail import Delivery, Lease, SpooltailClient  # ty: ignore[unresolved-import]
 
 
 @dataclass(frozen=True, slots=True)
@@ -40,6 +40,15 @@ class _TaskFeedback:
         records = await self._client.history(self._topic, self._task_id, after=after)
         self.require_active()
         return [self._decode(record.event, record.event.get("event_id")) for record in records]
+
+    async def seal(self, lease: Lease | None, status_topic: str, *, after: str | None) -> str:
+        self.require_active()
+        if lease is None:
+            raise RuntimeError("Sealing Spooltail feedback requires an active work lease")
+        assert self._topic is not None
+        finalization_id = await self._client.seal_feedback(lease, status_topic, self._topic, after=after)
+        self.require_active()
+        return finalization_id
 
     def iterate(self, *, after: str | None) -> AsyncGenerator[SpooltailFeedback]:
         self.require_active()

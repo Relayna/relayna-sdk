@@ -15,6 +15,7 @@ An application should be able to submit a task, request a stop for that task, an
 - [x] (2026-12-01) Passed the SDK verification stack and end-to-end checks with the preview broker. Prepared one SDK pull request covering both issues.
 - [x] (2026-12-02) Added an active-attempt API for one retained feedback page so Tara2 can reconcile before subscribing to live updates.
 - [x] (2026-12-02) Passed focused, full-suite, and disposable-broker tests for retained history and built a local SDK wheel for Tara2.
+- [x] (2026-12-02) Implemented and verified the SDK binding for the broker's lease-fenced feedback seal and built a local integration wheel.
 
 ## Surprises & Discoveries
 
@@ -26,18 +27,23 @@ The starting SDK test run covers 97.91% of lines. The former whole-percent displ
 
 The split Tara2 aggregator needs a finite retained page for recovery and finalization. The existing live iterator can wait for new feedback after replay. Spooltail already exposes a bounded gRPC history operation with the same exclusive cursor.
 
+Reading retained feedback and writing an external artifact leave time for another broker acceptance. The agreed native contract exposes a durable seal tied to the active lease and the caller's last resolved feedback ID.
+
 ## Decision Log
 
 - 2026-12-01, Codex. Keep the existing client and empty-body graceful path available. When an atomic graceful broker RPC is supported, use it. Opt-in cancellation modes use the preview broker's atomic control operation and a single stable `cancel` event ID for all modes.
 - 2026-12-01, Codex. Keep the browser-facing feedback gateway on the SDK service. The service supplies an authorization callback and deployment-owned topic names. The broker connection stays within the trusted deployment boundary.
 - 2026-12-01, Codex. Limit hard cancellation to the new SDK-supervised process profile, with graceful support retained for local handlers and Cell. Follow the user's explicit instruction to remove freeze protection and retain the general compatibility guidance.
 - 2026-12-02, Codex. Expose one validated page through `SpooltailTaskContext.feedback_history`. Both feedback reads use the existing broker record shape. The page read stays independent of any open iterator, and the caller can resume the iterator after the page's last feedback ID. The addition builds on the unreleased feedback APIs after `sdk-v1.14.0` and preserves the worker settlement path.
+- 2026-12-02, Codex. Add an opt-in context method backed by the agreed native seal operation. Preserve the released `sdk-v1.14.0` path for legacy native clients and unsealed work by sending the completion keyword only on sealed successes. The broker owns seal durability and admission. Application handlers own feedback reconciliation and idempotent external writes.
 
 ## Outcomes & Retrospective
 
 The SDK suite passed on Python 3.13 and 3.14 with 837 tests passing, 17 skipped, and 98.16% line coverage. The preview-broker suite passed 56 tests, including verified hard and automatic cancellation, status and SSE agreement, task-scoped feedback authorization, reconnect after receipt loss, and replay on a replacement worker after an abrupt broker restart. Distribution and strict documentation builds passed. Extended modes and feedback require a broker that supports `send_control`. Graceful-only services can continue on the legacy broker contract.
 
 The retained-history follow-up passed 848 SDK tests with 17 skipped and 98.16% line coverage. The focused tests passed on Python 3.13. The disposable broker restart test passed with native client 0.0.1 from source and with the built Relayna wheel installed alongside Tara2's released native client 0.0.5. It verified the exclusive cursor, retention gap reporting, and live delivery after the final retained ID.
+
+The feedback-seal follow-up passed 855 SDK tests with 18 skipped and 98.16% line coverage. The installed wheel passed focused tests on Python 3.13. A disposable broker and native client built from a snapshot of the coordinated changes passed both live restart tests, including recovery of the same finalization ID after the broker restarted and a replacement worker claimed the parent.
 
 ## Context and Orientation
 

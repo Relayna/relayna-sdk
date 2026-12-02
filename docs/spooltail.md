@@ -187,13 +187,15 @@ async def update_translation(token: str, task_id: str, feedback_id: str) -> None
 
 The session sends a JSON `send_control` command with `task_topic`, `status_topic`, `control_topic`, `task_id`, `feedback_id`, and object `payload`. The UTF-8 command limit is 8 KiB. `control_accepted` carries the durable journal offset and may carry a partition. The session matches receipts and errors by control topic, task ID, and feedback ID. It reconnects progress using the last delivered status event ID independently of the control receipts. An initial `after` can come from the application's saved progress cursor. If the saved event is terminal, use that final state. On a `gap` frame, read retained status or ask the application to resync.
 
-Use a stable application-generated ID for each logical update. The session retries temporary failures with the same ID and payload within its retry budget. If it raises `SpooltailFeedbackUncertain`, reuse the exception's `feedback_id` and the original payload. Broker errors expose HTTP-style status codes, including 400 for invalid commands, 403 for denied operations, 404 for unknown tasks, and 409 for conflicting IDs or new feedback after terminal status. An accepted update can still lose the application race with completion. If terminal status arrives without an outcome for that ID after replaying retained history, treat the update as unconfirmed by the worker.
+Use a stable application-generated ID for each logical update. The session retries temporary failures with the same ID and payload within its retry budget. If it raises `SpooltailFeedbackUncertain`, reuse the exception's `feedback_id` and the original payload. Broker errors expose HTTP-style status codes, including 400 for invalid commands, 403 for denied operations, 404 for unknown tasks, and 409 for conflicting IDs or new feedback after the broker closes admission. With unsealed completion, an accepted update can race finalization. If terminal status arrives without an outcome for that ID after replaying retained history, treat the update as unconfirmed by the worker.
 
 #### Apply feedback at a worker checkpoint
 
 `context.feedback(after=...)` reads retained and then live updates in broker order for the active attempt. The worker stops its iterator when the attempt ends or loses its lease. A missing retained cursor raises the native client's `CursorGapError`. Recover application state explicitly before deciding whether to start again from the oldest retained input.
 
 Use `await context.feedback_history(after=cursor)` to read one retained page during the active attempt. It returns a list of up to 64 `SpooltailFeedback` values in broker order, with the same exclusive cursor and `CursorGapError` behavior. Use the final value's `feedback_id` for the next page or for `context.feedback(after=...)` to receive updates appended since that page. An empty list marks the current end of retained history.
+
+For finalization that includes an external write, use a broker and native client with feedback sealing support. After resolving retained updates, call `await context.seal_feedback(after=last_resolved_id)` before writing the artifact. Use `None` when no feedback has been resolved. Catch `relayna_spooltail.FeedbackPendingError` inside the handler, resolve the newer feedback, and retry the seal under the same lease. A successful seal closes admission to new feedback and returns a durable finalization ID. Use that ID to deduplicate external writes across attempts. The worker attaches it to successful terminal completion.
 
 A translation supervisor can read ahead by one item while translating the current page and apply each ready update before dispatching the next page. In the following example, `state.apply_once` durably records the glossary change and ID, invalidates only pages affected by the changed terms, and returns the same disposition and revision if the attempt is repeated. `state.translate_missing_page` can reuse a compatible page from an earlier attempt. Those methods are service-owned.
 
@@ -226,7 +228,7 @@ async def translate(task, context):
     await context.publish_status(status="completed", result=await state.collect_result())
 ```
 
-Feedback outcomes are nonterminal `feedback` events with `meta.spooltail_feedback` containing the ID, an `applied` or `rejected` disposition, and optional revision and reason. Use caller-safe reason codes. The status history retains outcomes independently of broker receipts. A crash between an effect, publication, and checkpointing can repeat an outcome, so deduplicate on the same feedback ID. A strict guarantee that every accepted update takes effect before completion would require a separate broker completion condition.
+Feedback outcomes are nonterminal `feedback` events with `meta.spooltail_feedback` containing the ID, an `applied` or `rejected` disposition, and optional revision and reason. Use caller-safe reason codes. The status history retains outcomes independently of broker receipts. A crash between an effect, publication, and checkpointing can repeat an outcome, so deduplicate on the same feedback ID.
 
 ### Run the reference service
 

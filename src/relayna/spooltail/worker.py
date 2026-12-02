@@ -43,6 +43,8 @@ class SpooltailTaskContext:
         self._task_id = task.task_id
         self._service = task.service
         self._terminal: StatusEventEnvelope | None = None
+        self._lease: Lease | None = None
+        self._finalization_id: str | None = None
         self._cancellation_enabled = cancellation_enabled
         self._execution_meta: dict[str, Any] = {}
         self._process_cancellation: tuple[SpooltailCancellationMode, float] | None = None
@@ -61,6 +63,16 @@ class SpooltailTaskContext:
     def feedback(self, *, after: str | None = None) -> AsyncGenerator[SpooltailFeedback]:
         """Replay and follow feedback for the active attempt after an optional checkpoint."""
         return self._feedback.iterate(after=after)
+
+    async def seal_feedback(self, *, after: str | None = None) -> str:
+        """Close feedback admission at the last resolved ID and return the durable finalization ID.
+
+        Pass None when no feedback has been resolved. If the native client raises
+        FeedbackPendingError, resolve the newer feedback before retrying.
+        """
+        finalization_id = await self._feedback.seal(self._lease, self._status_topic, after=after)
+        self._finalization_id = finalization_id
+        return finalization_id
 
     async def publish_feedback_outcome(
         self,
@@ -240,22 +252,27 @@ class SpooltailTaskConsumer:
             cancellation_enabled=self._cancel_topic is not None,
             feedback_topic=self._feedback_topic,
         )
+        context._lease = lease
         terminal = await self._process(lease, task, context)
         if terminal is None:
             await self._client.settle(lease, SettlementAction.RETRY, delay_ms=self._retry_delay_ms)
         else:
             payload = terminal.as_transport_dict()
-            if terminal.status.lower() == "failed":
+            status = terminal.status.lower()
+            if status == "failed":
                 payload["meta"] = terminal.meta | {
                     "spooltail_retry": {"attempt": context.retry_attempt, "max_retries": context.max_retries}
                 }
+            completion_options = {}
+            if status == "completed" and context._finalization_id is not None:
+                completion_options["finalization_id"] = context._finalization_id
             try:
-                await self._client.complete(lease, self._status_topic, payload)
+                await self._client.complete(lease, self._status_topic, payload, **completion_options)
             except Exception as exc:
                 if not _is_transient(exc):
                     raise
                 # An exact replay is safe even if the first request already acknowledged the lease.
-                await self._client.complete(lease, self._status_topic, payload)
+                await self._client.complete(lease, self._status_topic, payload, **completion_options)
         return True
 
     async def _process(
@@ -332,9 +349,11 @@ class SpooltailTaskConsumer:
             await asyncio.sleep(self._cancel_check_seconds)
 
     async def _invoke(self, task: TaskEnvelope, context: SpooltailTaskContext) -> None:
+        from relayna_spooltail import StaleLeaseError  # ty: ignore[unresolved-import]
+
         try:
             await self._handler(task, context)
-        except _ProcessStopUnconfirmed:
+        except (_ProcessStopUnconfirmed, StaleLeaseError):
             raise
         except Exception as exc:
             if _is_transient(exc):

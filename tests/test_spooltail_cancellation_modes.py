@@ -37,10 +37,16 @@ while True:
 """
 
 
+class _StaleLease(Exception):
+    pass
+
+
 @pytest.fixture
 def client(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
     actions = SimpleNamespace(RENEW="renew", RETRY="retry")
-    monkeypatch.setitem(sys.modules, "relayna_spooltail", SimpleNamespace(SettlementAction=actions))
+    monkeypatch.setitem(
+        sys.modules, "relayna_spooltail", SimpleNamespace(SettlementAction=actions, StaleLeaseError=_StaleLease)
+    )
     return AsyncMock()
 
 

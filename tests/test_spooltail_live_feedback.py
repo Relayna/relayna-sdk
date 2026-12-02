@@ -323,3 +323,65 @@ async def test_feedback_and_receipts_survive_an_abrupt_broker_restart(tmp_path: 
             assert [event["status"] for event in history] == ["feedback", "feedback", "feedback", "completed"]
             assert [event["meta"]["spooltail_feedback"]["feedback_id"] for event in history[:-1]] == ["F1", "F2", "F3"]
             assert checkpoint.read_text() == "F3"
+
+
+@pytest.mark.skipif(not _BROKER_BINARY, reason="requires a disposable Spooltail broker with feedback sealing")
+@pytest.mark.asyncio
+async def test_feedback_seal_survives_restart_and_lease_reassignment(tmp_path: Path) -> None:
+    native = pytest.importorskip("relayna_spooltail")
+    if not hasattr(native.SpooltailClient, "seal_feedback"):
+        pytest.skip("native Spooltail client does not support feedback sealing")
+
+    assert _BROKER_BINARY is not None
+    binary = str(Path(_BROKER_BINARY).resolve())
+    data_dir = tmp_path / "broker"
+    task_id = "task"
+    topics = {"task_topic": "work", "status_topic": "status", "feedback_topic": "feedback"}
+    sealed = asyncio.get_running_loop().create_future()
+
+    async with asyncio.timeout(15):
+        async with (
+            _disposable_broker(binary, data_dir) as endpoints,
+            native.SpooltailClient(endpoints[0], tls=False) as broker,
+            SpooltailFeedbackSession(endpoints[1], **topics) as session,
+        ):
+            await broker.publish("work", spooltail_task_event(TaskEnvelope(task_id=task_id)))
+            receipt = await session.send_feedback(task_id, {"term": "livre"}, feedback_id="F1")
+
+            async def first_attempt(task: TaskEnvelope, context: SpooltailTaskContext) -> None:
+                with pytest.raises(native.FeedbackPendingError):
+                    await context.seal_feedback()
+                [update] = await context.feedback_history()
+                await context.publish_feedback_outcome(update.feedback_id, "applied")
+                sealed.set_result(await context.seal_feedback(after=update.feedback_id))
+                await asyncio.Future()
+
+            worker = SpooltailTaskConsumer(client=broker, handler=first_attempt, lease_ms=500, **topics)
+            attempt = asyncio.create_task(worker.run_once())
+            try:
+                done, _ = await asyncio.wait((attempt, sealed), return_when=asyncio.FIRST_COMPLETED)
+                if attempt in done:
+                    await attempt
+                    pytest.fail("The work attempt ended before sealing feedback")
+                finalization_id = await sealed
+                assert await session.send_feedback(task_id, {"term": "livre"}, feedback_id="F1") == receipt
+                with pytest.raises(SpooltailFeedbackError) as rejected:
+                    await session.send_feedback(task_id, {"term": "nouveau"}, feedback_id="F2")
+                assert rejected.value.status == 409
+            finally:
+                attempt.cancel()
+                await asyncio.gather(attempt, return_exceptions=True)
+
+        async with (
+            _disposable_broker(binary, data_dir) as endpoints,
+            native.SpooltailClient(endpoints[0], tls=False) as restarted,
+        ):
+
+            async def resume(task: TaskEnvelope, context: SpooltailTaskContext) -> None:
+                assert context.redelivered
+                assert await context.seal_feedback(after="F1") == finalization_id
+
+            replacement = SpooltailTaskConsumer(client=restarted, handler=resume, **topics)
+            while not await replacement.run_once():
+                await asyncio.sleep(0.025)
+            assert (await restarted.latest("status", task_id)).event["status"] == "completed"
