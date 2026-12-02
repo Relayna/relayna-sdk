@@ -54,6 +54,10 @@ class SpooltailTaskContext:
         self.retry_attempt = (generation - 1) // 2
         self.max_retries = max_retries
 
+    async def feedback_history(self, *, after: str | None = None) -> list[SpooltailFeedback]:
+        """Read one retained feedback page for the active attempt after an exclusive cursor."""
+        return await self._feedback.history(after=after)
+
     def feedback(self, *, after: str | None = None) -> AsyncGenerator[SpooltailFeedback]:
         """Replay and follow feedback for the active attempt after an optional checkpoint."""
         return self._feedback.iterate(after=after)

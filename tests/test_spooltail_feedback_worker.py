@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from relayna.contracts import TaskEnvelope
-from relayna.spooltail import SpooltailCellProfile, SpooltailTaskConsumer, SpooltailTaskContext
+from relayna.spooltail import SpooltailCellProfile, SpooltailFeedback, SpooltailTaskConsumer, SpooltailTaskContext
 
 
 class _CursorGap(Exception):
@@ -104,7 +104,10 @@ async def test_worker_replays_then_follows_feedback_and_publishes_nonterminal_ou
     with pytest.raises(RuntimeError, match="active task attempt"):
         contexts[0].feedback()
     with pytest.raises(RuntimeError, match="active task attempt"):
+        await contexts[0].feedback_history()
+    with pytest.raises(RuntimeError, match="active task attempt"):
         await contexts[0].publish_feedback_outcome("F1", "applied")
+    client.history.assert_not_awaited()
 
     published = [call.args for call in client.publish.await_args_list]
     assert [(topic, event["task_id"], event["status"], event["correlation_id"]) for topic, event in published] == [
@@ -151,6 +154,120 @@ async def test_feedback_gap_is_visible_and_handler_can_replay_from_retention_flo
         await anext(context.feedback(after="F1"))
     assert error.value.earliest_event_id == "F2"
     assert [update.feedback_id async for update in context.feedback()] == ["F2"]
+
+
+@pytest.mark.asyncio
+async def test_feedback_history_reads_one_ordered_page_then_can_follow_live_feedback(client: AsyncMock) -> None:
+    async def subscribe(*args, **kwargs) -> AsyncGenerator[SimpleNamespace]:
+        yield SimpleNamespace(kind="ready")
+        yield _delivery("F3")
+
+    client.history.return_value = [SimpleNamespace(event=_delivery(feedback_id).data) for feedback_id in ("F1", "F2")]
+    client.subscribe = Mock(side_effect=subscribe)
+    context = SpooltailTaskContext(
+        client, "status", TaskEnvelope(task_id="task"), generation=1, max_retries=0, feedback_topic="updates"
+    )
+
+    updates = await context.feedback_history()
+
+    client.history.assert_awaited_once_with("updates", "task", after=None)
+    client.subscribe.assert_not_called()
+    assert updates == [
+        SpooltailFeedback(task_id="task", feedback_id="F1", payload={"revision": "F1"}),
+        SpooltailFeedback(task_id="task", feedback_id="F2", payload={"revision": "F2"}),
+    ]
+    assert [update.feedback_id async for update in context.feedback(after=updates[-1].feedback_id)] == ["F3"]
+    client.subscribe.assert_called_once_with("updates", "task", after="F2")
+    assert client.history.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_feedback_history_returns_an_empty_page_after_the_checkpoint(client: AsyncMock) -> None:
+    client.history.return_value = []
+    context = SpooltailTaskContext(
+        client, "status", TaskEnvelope(task_id="task"), generation=2, max_retries=0, feedback_topic="updates"
+    )
+
+    assert await context.feedback_history(after="F2") == []
+
+    client.history.assert_awaited_once_with("updates", "task", after="F2")
+    client.subscribe.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_feedback_history_preserves_the_broker_cursor_gap(client: AsyncMock) -> None:
+    gap = _CursorGap()
+    client.history.side_effect = gap
+    context = SpooltailTaskContext(
+        client, "status", TaskEnvelope(task_id="task"), generation=2, max_retries=0, feedback_topic="updates"
+    )
+
+    with pytest.raises(_CursorGap) as error:
+        await context.feedback_history(after="expired")
+
+    assert error.value is gap
+    assert error.value.earliest_event_id == "F2"
+    client.history.assert_awaited_once_with("updates", "task", after="expired")
+    client.subscribe.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"task_id": "other"},
+        {"event_id": None},
+        {"event_id": ""},
+        {"event_id": 7},
+        {"event_id": "invalid\nid"},
+        {"event_id": "日" * 100},
+        {"payload": ["invalid"]},
+    ],
+)
+@pytest.mark.asyncio
+async def test_invalid_feedback_history_record_is_not_delivered(
+    client: AsyncMock, overrides: dict[str, object]
+) -> None:
+    client.history.return_value = [SimpleNamespace(event=_delivery("F1").data | overrides)]
+    context = SpooltailTaskContext(
+        client, "status", TaskEnvelope(task_id="task"), generation=1, max_retries=0, feedback_topic="updates"
+    )
+
+    with pytest.raises(ValueError, match="invalid task feedback record"):
+        await context.feedback_history()
+
+    client.history.assert_awaited_once_with("updates", "task", after=None)
+
+
+@pytest.mark.asyncio
+async def test_feedback_history_cannot_deliver_after_the_task_attempt_closes(client: AsyncMock) -> None:
+    started = asyncio.Event()
+    return_records = asyncio.Event()
+    readers: list[asyncio.Task[list[SpooltailFeedback]]] = []
+
+    async def history(*args, **kwargs) -> list[SimpleNamespace]:
+        started.set()
+        await return_records.wait()
+        return [SimpleNamespace(event=_delivery("F1").data)]
+
+    async def handle(task: TaskEnvelope, context: SpooltailTaskContext) -> None:
+        readers.append(asyncio.create_task(context.feedback_history()))
+        await started.wait()
+
+    client.history.side_effect = history
+    worker = SpooltailTaskConsumer(client=client, handler=handle, feedback_topic="updates")
+    async with asyncio.timeout(2):
+        try:
+            assert await worker.run_once()
+            return_records.set()
+            with pytest.raises(RuntimeError, match="active task attempt"):
+                await readers[0]
+        finally:
+            for reader in readers:
+                reader.cancel()
+            await asyncio.gather(*readers, return_exceptions=True)
+
+    client.history.assert_awaited_once_with("updates", "task", after=None)
+    client.complete.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -236,8 +353,11 @@ async def test_feedback_operations_require_configuration(client: AsyncMock) -> N
     with pytest.raises(RuntimeError, match="feedback is disabled"):
         context.feedback()
     with pytest.raises(RuntimeError, match="feedback is disabled"):
+        await context.feedback_history()
+    with pytest.raises(RuntimeError, match="feedback is disabled"):
         await context.publish_feedback_outcome("F1", "applied")
     client.subscribe.assert_not_called()
+    client.history.assert_not_awaited()
     client.publish.assert_not_awaited()
 
 

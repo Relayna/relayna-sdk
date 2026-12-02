@@ -252,7 +252,7 @@ async def _disposable_broker(binary: str, data_dir: Path) -> AsyncIterator[tuple
 @pytest.mark.skipif(not _BROKER_BINARY, reason="requires SPOOLTAIL_TEST_BROKER_BINARY for disposable broker restart")
 @pytest.mark.asyncio
 async def test_feedback_and_receipts_survive_an_abrupt_broker_restart(tmp_path: Path) -> None:
-    from relayna_spooltail import SpooltailClient
+    from relayna_spooltail import CursorGapError, SpooltailClient
 
     assert _BROKER_BINARY is not None
     binary = str(Path(_BROKER_BINARY).resolve())
@@ -262,6 +262,7 @@ async def test_feedback_and_receipts_survive_an_abrupt_broker_restart(tmp_path: 
     task = TaskEnvelope(task_id=task_id)
     task_topic, status_topic, feedback_topic = "work", "status", "feedback"
     topics = {"task_topic": task_topic, "status_topic": status_topic, "feedback_topic": feedback_topic}
+    awaiting_live = asyncio.Event()
 
     async with asyncio.timeout(15):
         async with (
@@ -276,11 +277,10 @@ async def test_feedback_and_receipts_survive_an_abrupt_broker_restart(tmp_path: 
             context = SpooltailTaskContext(
                 broker, status_topic, task, generation=lease.generation, max_retries=0, feedback_topic=feedback_topic
             )
-            async with aclosing(context.feedback()) as updates:
-                handled = await anext(updates)
-                assert handled.feedback_id == "F1"
-                await context.publish_feedback_outcome(handled.feedback_id, "applied", revision=1)
-                checkpoint.write_text(handled.feedback_id)
+            [handled] = await context.feedback_history()
+            assert handled.feedback_id == "F1" and handled.payload == {"term": "livre"}
+            await context.publish_feedback_outcome(handled.feedback_id, "applied", revision=1)
+            checkpoint.write_text(handled.feedback_id)
             receipt = await session.send_feedback(task_id, {"term": "bibliothèque"}, feedback_id="F2")
 
         async with (
@@ -292,16 +292,34 @@ async def test_feedback_and_receipts_survive_an_abrupt_broker_restart(tmp_path: 
 
             async def resume(work: TaskEnvelope, context: SpooltailTaskContext) -> None:
                 assert context.redelivered
-                async with aclosing(context.feedback(after=checkpoint.read_text())) as updates:
-                    pending = await anext(updates)
-                    assert pending.feedback_id == "F2" and pending.payload == {"term": "bibliothèque"}
-                    await context.publish_feedback_outcome(pending.feedback_id, "applied", revision=2)
-                    checkpoint.write_text(pending.feedback_id)
+                with pytest.raises(CursorGapError) as gap:
+                    await context.feedback_history(after="unknown-feedback")
+                assert gap.value.earliest_event_id == "F1"
+                [retained] = await context.feedback_history(after=checkpoint.read_text())
+                assert retained.feedback_id == "F2" and retained.payload == {"term": "bibliothèque"}
+                await context.publish_feedback_outcome(retained.feedback_id, "applied", revision=2)
+                checkpoint.write_text(retained.feedback_id)
+                assert await context.feedback_history(after=retained.feedback_id) == []
+
+                async with aclosing(context.feedback(after=retained.feedback_id)) as updates:
+                    awaiting_live.set()
+                    live = await anext(updates)
+                    assert live.feedback_id == "F3" and live.payload == {"term": "chapitre"}
+                    await context.publish_feedback_outcome(live.feedback_id, "applied", revision=3)
+                    checkpoint.write_text(live.feedback_id)
 
             replacement = SpooltailTaskConsumer(client=restored, handler=resume, **topics)
-            while not await replacement.run_once():
-                await asyncio.sleep(0.025)
+
+            async def reclaim() -> None:
+                while not await replacement.run_once():
+                    await asyncio.sleep(0.025)
+
+            async with asyncio.TaskGroup() as workers:
+                workers.create_task(reclaim())
+                await awaiting_live.wait()
+                await session.send_feedback(task_id, {"term": "chapitre"}, feedback_id="F3")
+
             history = [record.event for record in await restored.history(status_topic, task_id)]
-            assert [event["status"] for event in history] == ["feedback", "feedback", "completed"]
-            assert [event["meta"]["spooltail_feedback"]["feedback_id"] for event in history[:2]] == ["F1", "F2"]
-            assert checkpoint.read_text() == "F2"
+            assert [event["status"] for event in history] == ["feedback", "feedback", "feedback", "completed"]
+            assert [event["meta"]["spooltail_feedback"]["feedback_id"] for event in history[:-1]] == ["F1", "F2", "F3"]
+            assert checkpoint.read_text() == "F3"

@@ -193,6 +193,8 @@ Use a stable application-generated ID for each logical update. The session retri
 
 `context.feedback(after=...)` reads retained and then live updates in broker order for the active attempt. The worker stops its iterator when the attempt ends or loses its lease. A missing retained cursor raises the native client's `CursorGapError`. Recover application state explicitly before deciding whether to start again from the oldest retained input.
 
+Use `await context.feedback_history(after=cursor)` to read one retained page during the active attempt. It returns a list of up to 64 `SpooltailFeedback` values in broker order, with the same exclusive cursor and `CursorGapError` behavior. Use the final value's `feedback_id` for the next page or for `context.feedback(after=...)` to receive updates appended since that page. An empty list marks the current end of retained history.
+
 A translation supervisor can read ahead by one item while translating the current page and apply each ready update before dispatching the next page. In the following example, `state.apply_once` durably records the glossary change and ID, invalidates only pages affected by the changed terms, and returns the same disposition and revision if the attempt is repeated. `state.translate_missing_page` can reuse a compatible page from an earlier attempt. Those methods are service-owned.
 
 ```python

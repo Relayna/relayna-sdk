@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncGenerator
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, TypeGuard
 from unicodedata import category
 
 if TYPE_CHECKING:
@@ -34,6 +34,13 @@ class _TaskFeedback:
         if self._closed:
             raise RuntimeError("Spooltail feedback requires an active task attempt")
 
+    async def history(self, *, after: str | None) -> list[SpooltailFeedback]:
+        self.require_active()
+        assert self._topic is not None
+        records = await self._client.history(self._topic, self._task_id, after=after)
+        self.require_active()
+        return [self._decode(record.event, record.event.get("event_id")) for record in records]
+
     def iterate(self, *, after: str | None) -> AsyncGenerator[SpooltailFeedback]:
         self.require_active()
         return self._iterate(after)
@@ -60,20 +67,21 @@ class _TaskFeedback:
                 finally:
                     self._read = None
                 if not self._closed and delivery.kind == "status":
-                    event = delivery.data
-                    feedback_id = delivery.event_id
-                    payload = event.get("payload")
-                    if (
-                        not feedback_id
-                        or event.get("event_id") != feedback_id
-                        or event.get("task_id") != self._task_id
-                        or not isinstance(payload, dict)
-                    ):
-                        raise ValueError("Spooltail delivered an invalid task feedback record")
-                    yield SpooltailFeedback(self._task_id, feedback_id, payload)
+                    yield self._decode(delivery.data, delivery.event_id)
         finally:
             if not self._closed:
                 await self._close_subscription()
+
+    def _decode(self, event: dict[str, Any], feedback_id: object) -> SpooltailFeedback:
+        payload = event.get("payload")
+        if (
+            not _is_feedback_id(feedback_id)
+            or event.get("event_id") != feedback_id
+            or event.get("task_id") != self._task_id
+            or not isinstance(payload, dict)
+        ):
+            raise ValueError("Spooltail delivered an invalid task feedback record")
+        return SpooltailFeedback(self._task_id, feedback_id, payload)
 
     async def close(self) -> None:
         self._closed = True
@@ -88,6 +96,14 @@ class _TaskFeedback:
             await subscription.aclose()
 
 
+def _is_feedback_id(value: object) -> TypeGuard[str]:
+    return (
+        isinstance(value, str)
+        and 1 <= len(value.encode()) <= 256
+        and all(category(character) != "Cc" for character in value)
+    )
+
+
 def _feedback_outcome_meta(
     feedback_id: str,
     disposition: Literal["applied", "rejected"],
@@ -95,11 +111,7 @@ def _feedback_outcome_meta(
     revision: str | int | None,
     reason: str | None,
 ) -> dict[str, Any]:
-    if (
-        not isinstance(feedback_id, str)
-        or not 1 <= len(feedback_id.encode()) <= 256
-        or any(category(character) == "Cc" for character in feedback_id)
-    ):
+    if not _is_feedback_id(feedback_id):
         raise ValueError("feedback_id must be 1–256 UTF-8 bytes without control characters")
     if disposition not in ("applied", "rejected"):
         raise ValueError("Feedback disposition must be applied or rejected")
