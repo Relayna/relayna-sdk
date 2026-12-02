@@ -209,7 +209,7 @@ Use a stable application-generated ID for each logical update. The session retri
 
 Use `await context.feedback_history(after=cursor)` to read one retained page during the active attempt. It returns a list of up to 64 `SpooltailFeedback` values in broker order, with the same exclusive cursor and `CursorGapError` behavior. Use the final value's `feedback_id` for the next page or for `context.feedback(after=...)` to receive updates appended since that page. An empty list marks the current end of retained history.
 
-For finalization that includes an external write, use a broker and native client with feedback sealing support. After resolving retained updates, call `await context.seal_feedback(after=last_resolved_id)` before writing the artifact. Use `None` when no feedback has been resolved. Catch `relayna_spooltail.FeedbackPendingError` inside the handler, resolve the newer feedback, and retry the seal under the same lease. A successful seal closes admission to new feedback and returns a durable finalization ID. Use that ID to deduplicate external writes across attempts. The worker attaches it to successful terminal completion.
+For finalization that includes an external write, use Spooltail 0.0.7 for both the broker and native Python client. After resolving retained updates, call `await context.seal_feedback(after=last_resolved_id)` before writing the artifact. Use `None` when no feedback has been resolved. Catch `relayna_spooltail.FeedbackPendingError` inside the handler, resolve the newer feedback, and retry the seal under the same lease. A successful seal closes admission to new feedback and returns a durable finalization ID. Use that ID to deduplicate external writes across attempts. The worker attaches it to successful terminal completion.
 
 A translation supervisor can read ahead by one item while translating the current page and apply each ready update before dispatching the next page. In the following example, `state.apply_once` durably records the glossary change and ID, invalidates only pages affected by the changed terms, and returns the same disposition and revision if the attempt is repeated. `state.translate_missing_page` can reuse a compatible page from an earlier attempt. Those methods are service-owned.
 
@@ -246,7 +246,7 @@ Feedback outcomes are nonterminal `feedback` events with `meta.spooltail_feedbac
 
 ### Run the steering example
 
-`examples/spooltail_steering.py` generates a JSON report. A client watches the task progress and changes the title while the worker holds the lease. The worker resolves retained updates, seals feedback at the last resolved ID, and writes the report using the finalization ID as its idempotency key. The example needs the Relayna SDK revision with `seal_feedback()` and the Spooltail broker and native Python client at the following preview revision. [Spooltail feedback seal preview](https://github.com/Relayna/relayna-spooltail/commit/49f94f7c51ba0c97785cce0b2402ef6cc34543ec)
+`examples/spooltail_steering.py` generates a JSON report. A client watches the task progress and changes the title while the worker holds the lease. The worker resolves retained updates, seals feedback at the last resolved ID, and writes the report using the finalization ID as its idempotency key. The commands below pin the Spooltail 0.0.7 source for both the broker and the native Python client.
 
 Build and start the preview broker in one terminal. Use a new checkout directory for `SPOOLTAIL_SRC`.
 
@@ -254,7 +254,7 @@ Build and start the preview broker in one terminal. Use a new checkout directory
 export SPOOLTAIL_SRC="$HOME/spooltail-steering-preview"
 git clone https://github.com/Relayna/relayna-spooltail.git "$SPOOLTAIL_SRC"
 git -C "$SPOOLTAIL_SRC" fetch origin refs/pull/18/head
-git -C "$SPOOLTAIL_SRC" checkout --detach 49f94f7c51ba0c97785cce0b2402ef6cc34543ec
+git -C "$SPOOLTAIL_SRC" checkout --detach 04cdd8bab2c50de55a9df7033059ceda68387463
 cargo build --release --locked --manifest-path "$SPOOLTAIL_SRC/Cargo.toml"
 
 SPOOLTAIL_DATA="$SPOOLTAIL_SRC/steering-data" \
@@ -264,7 +264,7 @@ SPOOLTAIL_DATA="$SPOOLTAIL_SRC/steering-data" \
   "$SPOOLTAIL_SRC/target/release/spooltail"
 ```
 
-In another terminal, work from the Relayna SDK checkout and set `SPOOLTAIL_SRC` to that same broker checkout. The `--with` argument installs the compatible native 0.0.6 client for this run.
+In another terminal, work from the Relayna SDK 1.15.0 checkout and set `SPOOLTAIL_SRC` to that same broker checkout. Use Spooltail 0.0.7 for both the broker and native Python client. The `--with` argument installs the client from the broker checkout for this run.
 
 ```bash
 export SPOOLTAIL_SRC="$HOME/spooltail-steering-preview"

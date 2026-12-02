@@ -13,7 +13,7 @@ Set the version in `pyproject.toml`, refresh `uv.lock`, and add a
 Run the manual workflow from that revision to preview an SDK release.
 
 ```sh
-gh workflow run release.yml -f release_tag=sdk-v1.14.0
+gh workflow run release.yml -f release_tag=sdk-v1.15.0
 ```
 
 The preview produces a downloadable workflow artifact. To publish the

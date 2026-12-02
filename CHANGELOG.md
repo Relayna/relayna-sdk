@@ -4,6 +4,25 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+## SDK 1.15.0 - 2026-12-02
+
+### Added
+
+- Send durable feedback and watch task progress over one Spooltail WebSocket.
+  Reconnect from a status cursor and retry a feedback ID to recover its original receipt.
+- Page through retained feedback in a leased handler, then publish an applied or
+  rejected outcome. Use `seal_feedback()` to close admission before writing the
+  output. Reuse the finalization ID for idempotent output writes across attempts.
+- Select cooperative, graceful, or hard cancellation according to the Spooltail
+  execution profile. Hard cancellation can stop a supported supervised process.
+- Run the [Spooltail steering example](docs/spooltail.md#run-the-steering-example)
+  to see feedback change a report while a worker holds the original lease.
+
+### Compatibility
+
+- Feedback sealing requires the Spooltail 0.0.7 broker and Python client.
+  Existing unsealed tasks keep their completion behavior.
+
 ## SDK 1.14.0 - 2026-11-28
 
 The SDK now builds and releases from its own repository. This source
