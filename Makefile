@@ -8,7 +8,7 @@ RUFF            := $(UV) ruff
 TY              := $(UV) ty
 COVERAGE        := $(UV) coverage
 PYTEST          := $(UV) pytest
-PIP_AUDIT       := $(UV) --with pip-audit pip-audit
+PIP_AUDIT       := uv tool run --from pip-audit==2.10.1 pip-audit
 SDK_PY_PATHS     := src tests benchmarks
 
 #  Ruff & Black share the same default 88-char line length.                   #
@@ -44,6 +44,10 @@ sync: ## Create/refresh the SDK development environment
 .PHONY: format
 format: ## Re-format the SDK workspace with Ruff
 	$(RUFF) format $(SDK_PY_PATHS) $(RUFF_FLAGS)
+
+.PHONY: format-check
+format-check: ## Check SDK formatting with Ruff
+	$(RUFF) format --check $(SDK_PY_PATHS) $(RUFF_FLAGS)
 
 .PHONY: lint
 lint: ## Run Ruff in lint-only mode for the SDK workspace
@@ -92,8 +96,12 @@ snapshots-create: ## Create new inline snapshots for the SDK suite
 #  Security
 # --------------------------------------------------------------------------- #
 .PHONY: security-sdk security-fs security
-security-sdk: ## Audit SDK Python dependencies
-	$(PIP_AUDIT) --skip-editable
+security-sdk: ## Audit locked SDK Python dependencies, including optional extras
+	@set -eu; \
+		requirements=$$(mktemp); \
+		trap 'rm -f "$$requirements"' EXIT; \
+		uv export --locked --all-extras --no-emit-project --format requirements.txt > "$$requirements"; \
+		$(PIP_AUDIT) --require-hashes --disable-pip --requirement "$$requirements"
 
 security-fs: ## Run repository filesystem, secret, and static-analysis checks
 	trivy fs --ignorefile .trivyignore.yaml --severity HIGH,CRITICAL --exit-code 1 --skip-dirs .venv --skip-dirs dist --skip-dirs site .
