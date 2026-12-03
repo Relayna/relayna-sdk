@@ -103,10 +103,9 @@ Definitions:
 
 ## Compatibility Boundary
 
-Compatibility boundary: `v1.4.11` production freeze. Lease support changes
-runtime behavior, persisted Redis state, and likely Studio route response
-shapes. Use `$production-freeze-guard` and `$implementation-strategy` before
-editing code.
+Lease support changes runtime behavior, persisted Redis state, and potentially
+Studio route response shapes. Use `$implementation-strategy` to assess these
+changes against the latest release tag before editing code.
 
 Default compatibility posture: additive and disabled by default until the team
 explicitly approves enabling lease enforcement. Existing consumers should keep
@@ -191,8 +190,8 @@ Candidate Redis keys:
     relayna:lease:owner:{owner_id}
     relayna:lease:expiries
 
-Candidate status values or observation kinds must be reviewed against freeze
-manifests before becoming public:
+Candidate status values or observation kinds to consider when assessing
+compatibility with the latest release:
 
     lease_acquired
     lease_heartbeat

@@ -1,0 +1,387 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import socket
+from collections.abc import AsyncIterator
+from contextlib import aclosing, asynccontextmanager, suppress
+from pathlib import Path
+from uuid import uuid4
+
+import pytest
+from fastapi import FastAPI, WebSocket
+from httpx import AsyncClient
+from websockets.asyncio.client import connect
+
+from relayna.contracts import TaskEnvelope
+from relayna.spooltail import (
+    SpooltailFeedbackError,
+    SpooltailFeedbackSession,
+    SpooltailTaskConsumer,
+    SpooltailTaskContext,
+    create_spooltail_status_router,
+    spooltail_task_event,
+)
+
+_TARGET = os.environ.get("SPOOLTAIL_TEST_TARGET")
+_BROKER_WS = os.environ.get("SPOOLTAIL_TEST_WS_URL")
+_BROKER_BINARY = os.environ.get("SPOOLTAIL_TEST_BROKER_BINARY")
+
+
+@asynccontextmanager
+async def _serve(app: FastAPI) -> AsyncIterator[str]:
+    uvicorn = pytest.importorskip("uvicorn")
+
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        host, port = listener.getsockname()
+        server = uvicorn.Server(uvicorn.Config(app, lifespan="off", log_level="warning", timeout_graceful_shutdown=2))
+        serving = asyncio.create_task(server.serve(sockets=[listener]))
+        try:
+            while not server.started:
+                if serving.done():
+                    await serving
+                    raise RuntimeError("Feedback test service did not start")
+                await asyncio.sleep(0.01)
+            yield f"{host}:{port}"
+        finally:
+            server.should_exit = True
+            await serving
+
+
+@pytest.mark.skipif(not (_TARGET and _BROKER_WS), reason="requires a live Spooltail broker with WebSocket control")
+@pytest.mark.asyncio
+async def test_live_feedback_survives_disconnect_and_worker_reclaim(tmp_path: Path) -> None:
+    from relayna_spooltail import SpooltailClient
+
+    assert _TARGET is not None and _BROKER_WS is not None
+    scope = uuid4().hex
+    task_topic, status_topic, feedback_topic = f"{scope}.tasks", f"{scope}.status", f"{scope}.feedback"
+    task_id = "task"
+    checkpoint = tmp_path / "checkpoint"
+    checkpointed = asyncio.Event()
+    application_order = []
+
+    async def authorize(websocket: WebSocket, requested_task: str) -> bool:
+        return websocket.headers.get("authorization") == "Bearer tenant-a" and requested_task == task_id
+
+    async def initial_handler(task: TaskEnvelope, context: SpooltailTaskContext) -> None:
+        await context.publish_status(status="processing")
+        async with aclosing(context.feedback()) as updates:
+            retained = await anext(updates)
+            assert retained.feedback_id == "F0" and retained.payload == {"term": "livre"}
+            application_order.append(retained.feedback_id)
+            await context.publish_feedback_outcome(retained.feedback_id, "applied", revision=1)
+            checkpoint.write_text(retained.feedback_id)
+            checkpointed.set()
+            await asyncio.Future()
+
+    async def replacement_handler(task: TaskEnvelope, context: SpooltailTaskContext) -> None:
+        assert context.redelivered
+        async with aclosing(context.feedback(after=checkpoint.read_text())) as updates:
+            first = await anext(updates)
+            assert first.feedback_id == "F1" and first.payload == {"term": "bibliothèque"}
+            application_order.append(first.feedback_id)
+            await context.publish_feedback_outcome(first.feedback_id, "applied", revision=2)
+            second = await anext(updates)
+            assert second.feedback_id == "F2" and second.payload == {"term": 42}
+            await context.publish_feedback_outcome(second.feedback_id, "rejected", reason="invalid_term")
+            checkpoint.write_text(second.feedback_id)
+
+    async with asyncio.timeout(15), SpooltailClient(_TARGET, tls=False) as broker:
+        app = FastAPI()
+        app.include_router(
+            create_spooltail_status_router(
+                get_client=lambda: broker,
+                task_topic=task_topic,
+                status_topic=status_topic,
+                service="translation",
+                feedback_topic=feedback_topic,
+                spooltail_ws_url=_BROKER_WS,
+                authorize_feedback=authorize,
+            )
+        )
+        worker_options = {
+            "client": broker,
+            "task_topic": task_topic,
+            "status_topic": status_topic,
+            "feedback_topic": feedback_topic,
+            "lease_ms": 500,
+        }
+        initial = SpooltailTaskConsumer(handler=initial_handler, **worker_options)
+        replacement = SpooltailTaskConsumer(handler=replacement_handler, **worker_options)
+
+        async def reclaim() -> None:
+            while not await replacement.run_once():
+                await asyncio.sleep(0.025)
+
+        async with _serve(app) as host, AsyncClient(base_url=f"http://{host}") as http, asyncio.TaskGroup() as workers:
+            url = f"ws://{host}/tasks/{task_id}/feedback/ws"
+            topics = {"task_topic": task_topic, "status_topic": status_topic, "feedback_topic": feedback_topic}
+            headers = {"authorization": "Bearer tenant-a", "origin": f"http://{host}"}
+            assert (
+                await http.post("/tasks", json={"task_id": task_id, "payload": {"document": "book"}})
+            ).status_code == 202
+
+            async with SpooltailFeedbackSession(url, **topics) as unauthorized:
+                with pytest.raises(SpooltailFeedbackError) as denied:
+                    await unauthorized.send_feedback(task_id, {"term": "unauthorized"})
+                assert denied.value.status == 403
+
+            async with (
+                SpooltailFeedbackSession(url, headers=headers, **topics) as session,
+                aclosing(session.watch(task_id)) as progress,
+            ):
+                assert (await anext(progress))["type"] == "ready"
+                assert (await session.send_feedback(task_id, {"term": "livre"}, feedback_id="F0")).feedback_id == "F0"
+                first_attempt = workers.create_task(initial.run_once())
+                assert (await anext(progress))["data"]["status"] == "processing"
+                first_outcome = (await anext(progress))["data"]
+                assert first_outcome["meta"]["spooltail_feedback"]["feedback_id"] == "F0"
+                status_cursor = first_outcome["event_id"]
+                await checkpointed.wait()
+
+            # Leave the socket without reading the control receipt after the broker commits F1.
+            async with connect(url, additional_headers=headers) as socket_connection:
+                await socket_connection.send(
+                    json.dumps({"op": "subscribe", "topic": status_topic, "task_id": task_id, "after": status_cursor})
+                )
+                assert json.loads(await socket_connection.recv())["type"] == "ready"
+                await socket_connection.send(
+                    json.dumps(
+                        {
+                            "op": "send_control",
+                            "task_topic": task_topic,
+                            "status_topic": status_topic,
+                            "control_topic": feedback_topic,
+                            "task_id": task_id,
+                            "feedback_id": "F1",
+                            "payload": {"term": "bibliothèque"},
+                        }
+                    )
+                )
+                while True:
+                    committed = await broker.latest(feedback_topic, task_id)
+                    if committed is not None and committed.event["event_id"] == "F1":
+                        break
+                    await asyncio.sleep(0.01)
+
+            first_attempt.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await first_attempt
+
+            async with (
+                SpooltailFeedbackSession(url, headers=headers, **topics) as resumed,
+                aclosing(resumed.watch(task_id, after=status_cursor)) as progress,
+            ):
+                assert (await anext(progress))["type"] == "ready"
+                receipt = await resumed.send_feedback(task_id, {"term": "bibliothèque"}, feedback_id="F1")
+                assert receipt.offset == committed.offset
+                with pytest.raises(SpooltailFeedbackError) as conflict:
+                    await resumed.send_feedback(task_id, {"term": "changed"}, feedback_id="F1")
+                assert conflict.value.status == 409
+                await resumed.send_feedback(task_id, {"term": 42}, feedback_id="F2")
+
+                workers.create_task(reclaim())
+                frames = [frame["data"] async for frame in progress]
+                assert [frame["status"] for frame in frames] == ["feedback", "feedback", "completed"]
+                outcomes = [frame["meta"]["spooltail_feedback"] for frame in frames[:2]]
+                assert outcomes == [
+                    {"feedback_id": "F1", "disposition": "applied", "revision": 2},
+                    {"feedback_id": "F2", "disposition": "rejected", "reason": "invalid_term"},
+                ]
+                assert frames[0]["attempt_id"] != first_outcome["attempt_id"]
+                with pytest.raises(SpooltailFeedbackError) as terminal:
+                    await resumed.send_feedback(task_id, {"term": "too late"}, feedback_id="F3")
+                assert terminal.value.status == 409
+                async with aclosing(resumed.watch(task_id, after="unknown-cursor")) as gapped:
+                    assert (await anext(gapped))["type"] == "gap"
+
+            history = (await http.get(f"/history/{task_id}")).json()["events"]
+            assert history[-3:] == frames
+            assert (await http.get(f"/status/{task_id}")).json()["event"] == frames[-1]
+            sse = (await http.get(f"/events/{task_id}", headers={"Last-Event-ID": status_cursor})).text
+            assert [
+                json.loads(line.removeprefix("data: ")) for line in sse.splitlines() if line.startswith("data: ")
+            ] == [
+                {},
+                *frames,
+            ]
+            assert checkpoint.read_text() == "F2"
+            assert application_order == ["F0", "F1"]
+
+
+@asynccontextmanager
+async def _disposable_broker(binary: str, data_dir: Path) -> AsyncIterator[tuple[str, str]]:
+    env = {key: value for key, value in os.environ.items() if not key.startswith("SPOOLTAIL_")}
+    process = await asyncio.create_subprocess_exec(
+        binary,
+        env=env
+        | {
+            "SPOOLTAIL_DATA": str(data_dir),
+            "SPOOLTAIL_LISTEN": "127.0.0.1:0",
+            "SPOOLTAIL_GRPC_LISTEN": "127.0.0.1:0",
+            "SPOOLTAIL_GRPC_TLS": "off",
+        },
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.STDOUT,
+    )
+    try:
+        assert process.stdout is not None
+        grpc_address = http_address = None
+        startup = []
+        while grpc_address is None or http_address is None:
+            line = await process.stdout.readline()
+            if not line:
+                raise RuntimeError(f"Disposable broker did not start: {''.join(startup)}")
+            decoded = line.decode(errors="replace")
+            startup.append(decoded)
+            if decoded.startswith("Listening "):
+                http_address = decoded.split()[1]
+            if decoded.startswith("gRPC listening on http://"):
+                grpc_address = decoded.strip().removeprefix("gRPC listening on http://")
+        yield grpc_address, f"ws://{http_address}/ws"
+    finally:
+        if process.returncode is None:
+            with suppress(ProcessLookupError):
+                process.kill()
+        await process.communicate()
+
+
+@pytest.mark.skipif(not _BROKER_BINARY, reason="requires SPOOLTAIL_TEST_BROKER_BINARY for disposable broker restart")
+@pytest.mark.asyncio
+async def test_feedback_and_receipts_survive_an_abrupt_broker_restart(tmp_path: Path) -> None:
+    from relayna_spooltail import CursorGapError, SpooltailClient
+
+    assert _BROKER_BINARY is not None
+    binary = str(Path(_BROKER_BINARY).resolve())
+    data_dir = tmp_path / "broker"
+    checkpoint = tmp_path / "checkpoint"
+    task_id = "task"
+    task = TaskEnvelope(task_id=task_id)
+    task_topic, status_topic, feedback_topic = "work", "status", "feedback"
+    topics = {"task_topic": task_topic, "status_topic": status_topic, "feedback_topic": feedback_topic}
+    awaiting_live = asyncio.Event()
+
+    async with asyncio.timeout(15):
+        async with (
+            _disposable_broker(binary, data_dir) as endpoints,
+            SpooltailClient(endpoints[0], tls=False) as broker,
+            SpooltailFeedbackSession(endpoints[1], **topics) as session,
+        ):
+            await broker.publish(task_topic, spooltail_task_event(task))
+            lease = await broker.claim(task_topic, "relayna.workers", lease_ms=500)
+            assert lease is not None
+            await session.send_feedback(task_id, {"term": "livre"}, feedback_id="F1")
+            context = SpooltailTaskContext(
+                broker, status_topic, task, generation=lease.generation, max_retries=0, feedback_topic=feedback_topic
+            )
+            [handled] = await context.feedback_history()
+            assert handled.feedback_id == "F1" and handled.payload == {"term": "livre"}
+            await context.publish_feedback_outcome(handled.feedback_id, "applied", revision=1)
+            checkpoint.write_text(handled.feedback_id)
+            receipt = await session.send_feedback(task_id, {"term": "bibliothèque"}, feedback_id="F2")
+
+        async with (
+            _disposable_broker(binary, data_dir) as endpoints,
+            SpooltailClient(endpoints[0], tls=False) as restored,
+            SpooltailFeedbackSession(endpoints[1], **topics) as session,
+        ):
+            assert await session.send_feedback(task_id, {"term": "bibliothèque"}, feedback_id="F2") == receipt
+
+            async def resume(work: TaskEnvelope, context: SpooltailTaskContext) -> None:
+                assert context.redelivered
+                with pytest.raises(CursorGapError) as gap:
+                    await context.feedback_history(after="unknown-feedback")
+                assert gap.value.earliest_event_id == "F1"
+                [retained] = await context.feedback_history(after=checkpoint.read_text())
+                assert retained.feedback_id == "F2" and retained.payload == {"term": "bibliothèque"}
+                await context.publish_feedback_outcome(retained.feedback_id, "applied", revision=2)
+                checkpoint.write_text(retained.feedback_id)
+                assert await context.feedback_history(after=retained.feedback_id) == []
+
+                async with aclosing(context.feedback(after=retained.feedback_id)) as updates:
+                    awaiting_live.set()
+                    live = await anext(updates)
+                    assert live.feedback_id == "F3" and live.payload == {"term": "chapitre"}
+                    await context.publish_feedback_outcome(live.feedback_id, "applied", revision=3)
+                    checkpoint.write_text(live.feedback_id)
+
+            replacement = SpooltailTaskConsumer(client=restored, handler=resume, **topics)
+
+            async def reclaim() -> None:
+                while not await replacement.run_once():
+                    await asyncio.sleep(0.025)
+
+            async with asyncio.TaskGroup() as workers:
+                workers.create_task(reclaim())
+                await awaiting_live.wait()
+                await session.send_feedback(task_id, {"term": "chapitre"}, feedback_id="F3")
+
+            history = [record.event for record in await restored.history(status_topic, task_id)]
+            assert [event["status"] for event in history] == ["feedback", "feedback", "feedback", "completed"]
+            assert [event["meta"]["spooltail_feedback"]["feedback_id"] for event in history[:-1]] == ["F1", "F2", "F3"]
+            assert checkpoint.read_text() == "F3"
+
+
+@pytest.mark.skipif(not _BROKER_BINARY, reason="requires a disposable Spooltail broker with feedback sealing")
+@pytest.mark.asyncio
+async def test_feedback_seal_survives_restart_and_lease_reassignment(tmp_path: Path) -> None:
+    native = pytest.importorskip("relayna_spooltail")
+    if not hasattr(native.SpooltailClient, "seal_feedback"):
+        pytest.skip("native Spooltail client does not support feedback sealing")
+
+    assert _BROKER_BINARY is not None
+    binary = str(Path(_BROKER_BINARY).resolve())
+    data_dir = tmp_path / "broker"
+    task_id = "task"
+    topics = {"task_topic": "work", "status_topic": "status", "feedback_topic": "feedback"}
+    sealed = asyncio.get_running_loop().create_future()
+
+    async with asyncio.timeout(15):
+        async with (
+            _disposable_broker(binary, data_dir) as endpoints,
+            native.SpooltailClient(endpoints[0], tls=False) as broker,
+            SpooltailFeedbackSession(endpoints[1], **topics) as session,
+        ):
+            await broker.publish("work", spooltail_task_event(TaskEnvelope(task_id=task_id)))
+            receipt = await session.send_feedback(task_id, {"term": "livre"}, feedback_id="F1")
+
+            async def first_attempt(task: TaskEnvelope, context: SpooltailTaskContext) -> None:
+                with pytest.raises(native.FeedbackPendingError):
+                    await context.seal_feedback()
+                [update] = await context.feedback_history()
+                await context.publish_feedback_outcome(update.feedback_id, "applied")
+                sealed.set_result(await context.seal_feedback(after=update.feedback_id))
+                await asyncio.Future()
+
+            worker = SpooltailTaskConsumer(client=broker, handler=first_attempt, lease_ms=500, **topics)
+            attempt = asyncio.create_task(worker.run_once())
+            try:
+                done, _ = await asyncio.wait((attempt, sealed), return_when=asyncio.FIRST_COMPLETED)
+                if attempt in done:
+                    await attempt
+                    pytest.fail("The work attempt ended before sealing feedback")
+                finalization_id = await sealed
+                assert await session.send_feedback(task_id, {"term": "livre"}, feedback_id="F1") == receipt
+                with pytest.raises(SpooltailFeedbackError) as rejected:
+                    await session.send_feedback(task_id, {"term": "nouveau"}, feedback_id="F2")
+                assert rejected.value.status == 409
+            finally:
+                attempt.cancel()
+                await asyncio.gather(attempt, return_exceptions=True)
+
+        async with (
+            _disposable_broker(binary, data_dir) as endpoints,
+            native.SpooltailClient(endpoints[0], tls=False) as restarted,
+        ):
+
+            async def resume(task: TaskEnvelope, context: SpooltailTaskContext) -> None:
+                assert context.redelivered
+                assert await context.seal_feedback(after="F1") == finalization_id
+
+            replacement = SpooltailTaskConsumer(client=restarted, handler=resume, **topics)
+            while not await replacement.run_once():
+                await asyncio.sleep(0.025)
+            assert (await restarted.latest("status", task_id)).event["status"] == "completed"

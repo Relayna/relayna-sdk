@@ -13,9 +13,11 @@ from ..api.capabilities_routes import STATUS_CAPABILITY_ROUTE_IDS, relayna_versi
 from ..api.schemas import AliasConfigSummary, CapabilityDocument, CapabilityServiceMetadata
 from ..api.status_routes import _create_status_router
 from ..status.stream import _sse_event
+from ._cancellation import _register_cancellation_route
+from ._feedback_gateway import _FeedbackAuthorization, _is_websocket_url, _register_feedback_gateway
 from ._recovery import _RECOVERY_ROUTES, _RECOVERY_TASK_ID, _register_recovery_routes
 from ._submission import _publish_submission
-from .contracts import spooltail_task_event
+from .contracts import _TASK_ID_PATTERN, SpooltailCancellationMode, spooltail_task_event
 
 if TYPE_CHECKING:
     from relayna_spooltail import SpooltailClient  # ty: ignore[unresolved-import]
@@ -30,7 +32,7 @@ _RFC3339 = re.compile(
 class _TaskSubmission(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    task_id: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._~-]{0,255}$")
+    task_id: str = Field(pattern=_TASK_ID_PATTERN)
     payload: dict[str, Any]
     created_at: AwareDatetime = Field(default_factory=lambda: datetime.now(UTC))
     service: str | None = None
@@ -53,12 +55,32 @@ def create_spooltail_status_router(
     task_topic: str | None = None,
     service: str | None = None,
     cancel_topic: str | None = None,
+    cancel_modes: tuple[SpooltailCancellationMode, ...] = ("graceful",),
+    feedback_topic: str | None = None,
+    spooltail_ws_url: str | None = None,
+    authorize_feedback: _FeedbackAuthorization | None = None,
     broker_version: str | None = None,
     recovery_enabled: bool = False,
 ) -> APIRouter:
     """Serve broker-backed status and optionally accept tasks for a configured service."""
     if cancel_topic is not None and (not cancel_topic or not task_topic or cancel_topic in {task_topic, status_topic}):
         raise ValueError("Spooltail cancellation requires submission and a distinct cancellation topic")
+    if "graceful" not in cancel_modes or len(set(cancel_modes)) != len(cancel_modes):
+        raise ValueError("Spooltail cancellation modes must be distinct and include graceful")
+    if set(cancel_modes) - {"graceful", "hard", "auto"}:
+        raise ValueError("Unknown Spooltail cancellation mode")
+    extended_cancellation = cancel_modes != ("graceful",)
+    if extended_cancellation and (cancel_topic is None or spooltail_ws_url is None):
+        raise ValueError("Spooltail cancellation modes require a cancellation topic and broker WebSocket URL")
+    if spooltail_ws_url is not None and not _is_websocket_url(spooltail_ws_url):
+        raise ValueError("Spooltail requires a ws:// or wss:// broker URL")
+    if feedback_topic is not None:
+        if not feedback_topic or not task_topic or feedback_topic in {task_topic, status_topic, cancel_topic}:
+            raise ValueError("Spooltail feedback requires submission and a distinct feedback topic")
+        if spooltail_ws_url is None or authorize_feedback is None:
+            raise ValueError("Spooltail feedback requires a broker WebSocket URL and authorization policy")
+    elif authorize_feedback is not None:
+        raise ValueError("Spooltail feedback authorization requires a feedback topic")
     if recovery_enabled and task_topic is None:
         raise ValueError("Spooltail recovery requires task submission")
     source = _SpooltailStatusSource(get_client, status_topic)
@@ -95,6 +117,8 @@ def create_spooltail_status_router(
             supported_routes=list(STATUS_CAPABILITY_ROUTE_IDS) + (list(_RECOVERY_ROUTES) if recovery_enabled else []),
             feature_flags=[_HISTORY_FEATURE, "spooltail.broker.v1"]
             + (["spooltail.cancel.v1"] if cancel_topic is not None else [])
+            + ([f"spooltail.cancel.{mode}.v1" for mode in cancel_modes] if extended_cancellation else [])
+            + (["spooltail.feedback.v1"] if feedback_topic is not None else [])
             + (["spooltail.recovery.v1"] if recovery_enabled else []),
             service_metadata=CapabilityServiceMetadata(
                 service_title=service,
@@ -126,22 +150,21 @@ def create_spooltail_status_router(
             _register_recovery_routes(router, get_client, task_topic, status_topic, service)
 
         if cancel_topic is not None:
+            _register_cancellation_route(
+                router,
+                get_client,
+                task_topic,
+                status_topic,
+                cancel_topic,
+                cancel_modes,
+                spooltail_ws_url if extended_cancellation else None,
+            )
 
-            @router.post("/tasks/{task_id}/cancel", status_code=202)
-            async def cancel_task(task_id: str) -> dict[str, str]:
-                from grpc.aio import AioRpcError  # ty: ignore[unresolved-import]
-
-                client = get_client()
-                try:
-                    status = await source.get_latest(task_id)
-                    if status is not None and str(status.get("status")).lower() in {"completed", "failed", "cancelled"}:
-                        raise HTTPException(status_code=409, detail="Task is already terminal")
-                    if await client.latest(task_topic, task_id) is None:
-                        raise HTTPException(status_code=404, detail="Task was not found")
-                    await client.publish(cancel_topic, {"task_id": task_id, "event_id": "cancel"})
-                except AioRpcError as exc:
-                    raise HTTPException(status_code=503, detail="Spooltail could not confirm cancellation") from exc
-                return {"task_id": task_id}
+        if feedback_topic is not None:
+            assert spooltail_ws_url is not None and authorize_feedback is not None
+            _register_feedback_gateway(
+                router, spooltail_ws_url, task_topic, status_topic, feedback_topic, authorize_feedback
+            )
 
     return router
 

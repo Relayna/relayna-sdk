@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any
+from typing import Any, Literal
 
 from ..contracts import TaskEnvelope, normalize_contract_aliases
+
+SpooltailCancellationMode = Literal["graceful", "hard", "auto"]
+_TASK_ID_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._~-]{0,255}$"
 
 
 def spooltail_task_event(task: TaskEnvelope | Mapping[str, Any]) -> dict[str, Any]:

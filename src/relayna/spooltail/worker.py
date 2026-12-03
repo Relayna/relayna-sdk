@@ -2,12 +2,17 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable
-from typing import TYPE_CHECKING, Any
+from collections.abc import AsyncGenerator, Awaitable, Callable
+from math import isfinite
+from typing import TYPE_CHECKING, Any, Literal
 from uuid import uuid4
 
 from ..consumer import RetryPolicy
 from ..contracts import StatusEventEnvelope, TaskEnvelope
+from ._feedback import SpooltailFeedback, _feedback_outcome_meta, _TaskFeedback
+from ._process import _PROCESS_STATUS_META, SpooltailProcessProfile, _ProcessStopUnconfirmed
+from .contracts import SpooltailCancellationMode
+from .profiles import SpooltailCellProfile
 
 if TYPE_CHECKING:
     from relayna_spooltail import Lease, SpooltailClient  # ty: ignore[unresolved-import]
@@ -31,20 +36,57 @@ class SpooltailTaskContext:
         generation: int,
         max_retries: int,
         cancellation_enabled: bool = False,
+        feedback_topic: str | None = None,
     ) -> None:
         self._client = client
         self._status_topic = status_topic
         self._task_id = task.task_id
         self._service = task.service
         self._terminal: StatusEventEnvelope | None = None
+        self._lease: Lease | None = None
+        self._finalization_id: str | None = None
         self._cancellation_enabled = cancellation_enabled
         self._execution_meta: dict[str, Any] = {}
+        self._process_cancellation: tuple[SpooltailCancellationMode, float] | None = None
+        self._feedback = _TaskFeedback(client, feedback_topic, task.task_id)
         self.attempt_id = uuid4().hex
         self.correlation_id = task.correlation_id or task.task_id
         self.redelivered = generation > 1
         # Explicit retries advance the generation twice, while lease expiry advances it once.
         self.retry_attempt = (generation - 1) // 2
         self.max_retries = max_retries
+
+    async def feedback_history(self, *, after: str | None = None) -> list[SpooltailFeedback]:
+        """Read one retained feedback page for the active attempt after an exclusive cursor."""
+        return await self._feedback.history(after=after)
+
+    def feedback(self, *, after: str | None = None) -> AsyncGenerator[SpooltailFeedback]:
+        """Replay and follow feedback for the active attempt after an optional checkpoint."""
+        return self._feedback.iterate(after=after)
+
+    async def seal_feedback(self, *, after: str | None = None) -> str:
+        """Close feedback admission at the last resolved ID and return the durable finalization ID.
+
+        Pass None when no feedback has been resolved. If the native client raises
+        FeedbackPendingError, resolve the newer feedback before retrying.
+        """
+        finalization_id = await self._feedback.seal(self._lease, self._status_topic, after=after)
+        self._finalization_id = finalization_id
+        return finalization_id
+
+    async def publish_feedback_outcome(
+        self,
+        feedback_id: str,
+        disposition: Literal["applied", "rejected"],
+        *,
+        revision: str | int | None = None,
+        reason: str | None = None,
+    ) -> None:
+        """Publish a nonterminal feedback outcome to the task's usual status feed."""
+        self._feedback.require_active()
+        await self.publish_status(
+            status="feedback", meta=_feedback_outcome_meta(feedback_id, disposition, revision=revision, reason=reason)
+        )
 
     async def publish_status(
         self,
@@ -117,6 +159,8 @@ class SpooltailTaskConsumer:
         idle_retry_seconds: float = 0.25,
         cancel_topic: str | None = None,
         cancel_check_seconds: float = 0.25,
+        cancel_grace_seconds: float = 5.0,
+        feedback_topic: str | None = None,
     ) -> None:
         selected_handler = handler if handler is not None else profile
         if selected_handler is None or (handler is not None and profile is not None):
@@ -127,6 +171,13 @@ class SpooltailTaskConsumer:
             raise ValueError("Spooltail requires a distinct cancellation topic")
         if cancel_check_seconds <= 0:
             raise ValueError("cancel_check_seconds must be positive")
+        if not isfinite(cancel_grace_seconds) or cancel_grace_seconds <= 0:
+            raise ValueError("cancel_grace_seconds must be finite and positive")
+        if feedback_topic is not None:
+            if not feedback_topic or feedback_topic in {task_topic, status_topic, cancel_topic}:
+                raise ValueError("Spooltail requires a distinct feedback topic")
+            if isinstance(selected_handler, SpooltailCellProfile | SpooltailProcessProfile):
+                raise ValueError("Spooltail feedback requires a local handler or supervisor")
         if not group:
             raise ValueError("Spooltail worker group must not be empty")
         if not 1 <= lease_ms <= 3_600_000:
@@ -150,6 +201,9 @@ class SpooltailTaskConsumer:
         self._idle_retry_seconds = idle_retry_seconds
         self._cancel_topic = cancel_topic
         self._cancel_check_seconds = cancel_check_seconds
+        self._cancel_grace_seconds = cancel_grace_seconds
+        self._feedback_topic = feedback_topic
+        self._process_profile = isinstance(selected_handler, SpooltailProcessProfile)
         self._stop = asyncio.Event()
 
     def stop(self) -> None:
@@ -196,30 +250,44 @@ class SpooltailTaskConsumer:
             generation=lease.generation,
             max_retries=self._max_retries,
             cancellation_enabled=self._cancel_topic is not None,
+            feedback_topic=self._feedback_topic,
         )
+        context._lease = lease
         terminal = await self._process(lease, task, context)
         if terminal is None:
             await self._client.settle(lease, SettlementAction.RETRY, delay_ms=self._retry_delay_ms)
         else:
             payload = terminal.as_transport_dict()
-            if terminal.status.lower() == "failed":
+            status = terminal.status.lower()
+            if status == "failed":
                 payload["meta"] = terminal.meta | {
                     "spooltail_retry": {"attempt": context.retry_attempt, "max_retries": context.max_retries}
                 }
+            completion_options = {}
+            if status == "completed" and context._finalization_id is not None:
+                completion_options["finalization_id"] = context._finalization_id
             try:
-                await self._client.complete(lease, self._status_topic, payload)
+                await self._client.complete(lease, self._status_topic, payload, **completion_options)
             except Exception as exc:
                 if not _is_transient(exc):
                     raise
                 # An exact replay is safe even if the first request already acknowledged the lease.
-                await self._client.complete(lease, self._status_topic, payload)
+                await self._client.complete(lease, self._status_topic, payload, **completion_options)
         return True
 
     async def _process(
         self, lease: Lease, task: TaskEnvelope, context: SpooltailTaskContext
     ) -> StatusEventEnvelope | None:
-        if self._cancel_topic is not None and await self._client.latest(self._cancel_topic, task.task_id) is not None:
-            return context._default_status("cancelled")
+        if self._process_profile and context.redelivered:
+            last_status = await self._client.latest(self._status_topic, task.task_id)
+            meta = last_status.event.get("meta") if last_status is not None else None
+            if isinstance(meta, dict) and meta.get(_PROCESS_STATUS_META) is True:
+                # A previous owner may have lost its lease or crashed after spawning.
+                return context._default_status("failed", "The previous task process could not be confirmed stopped")
+        if self._cancel_topic is not None:
+            prior_request = await self._client.latest(self._cancel_topic, task.task_id)
+            if prior_request is not None and _cancellation_mode(prior_request.event) is not None:
+                return context._default_status("cancelled")
         if context.retry_attempt > self._max_retries:
             return context._default_status("failed", "Task exhausted its delivery attempts")
 
@@ -234,35 +302,59 @@ class SpooltailTaskConsumer:
             done, _ = await asyncio.wait(active, return_when=asyncio.FIRST_COMPLETED)
             if renewal in done:
                 await renewal
-            if cancellation is not None and cancellation in done:
-                await cancellation
+            if handler not in done and cancellation is not None and cancellation in done:
+                mode = await cancellation
+                context._process_cancellation = (mode, self._cancel_grace_seconds)
                 handler.cancel()
-                # Let the handler clean up while the work lease continues to renew.
-                await asyncio.gather(handler, return_exceptions=True)
-                if renewal.done():
+                # Observe lease loss while an interrupted handler is cleaning up.
+                cleanup_done, _ = await asyncio.wait((handler, renewal), return_when=asyncio.FIRST_COMPLETED)
+                if renewal in cleanup_done:
                     await renewal
+                if not handler.cancelled():
+                    try:
+                        await handler
+                    except _HandlerFailed as exc:
+                        if self._process_profile:
+                            raise _ProcessStopUnconfirmed from exc
+                        logger.warning("Spooltail task handler failed during cancellation", exc_info=True)
                 return context._default_status("cancelled")
             await handler
+        except _ProcessStopUnconfirmed:
+            return context._default_status("failed", "Task process could not be confirmed stopped")
         except _HandlerFailed as exc:
             if context.retry_attempt < self._max_retries:
                 return None
             logger.warning("Spooltail task %s exhausted its retries", context._task_id, exc_info=exc.__cause__)
             return context._default_status("failed", "Task handler failed")
         finally:
+            context._process_cancellation = None
             for pending in active:
                 if not pending.done():
                     pending.cancel()
-            await asyncio.gather(*active, return_exceptions=True)
+            try:
+                await context._feedback.close()
+            finally:
+                await asyncio.gather(*active, return_exceptions=True)
 
         return context._terminal or context._default_status("completed")
 
-    async def _wait_for_cancellation(self, topic: str, task_id: str) -> None:
-        while await self._client.latest(topic, task_id) is None:
+    async def _wait_for_cancellation(self, topic: str, task_id: str) -> SpooltailCancellationMode:
+        while True:
+            record = await self._client.latest(topic, task_id)
+            if record is not None and (mode := _cancellation_mode(record.event)) is not None:
+                if mode != "hard" or self._process_profile:
+                    return mode
+                logger.warning("Spooltail task %s received hard cancellation without process support", task_id)
+                await asyncio.Future()
             await asyncio.sleep(self._cancel_check_seconds)
 
     async def _invoke(self, task: TaskEnvelope, context: SpooltailTaskContext) -> None:
+        from relayna_spooltail import StaleLeaseError  # ty: ignore[unresolved-import]
+
         try:
             await self._handler(task, context)
+        except (_ProcessStopUnconfirmed, StaleLeaseError):
+            raise
         except Exception as exc:
             if _is_transient(exc):
                 raise
@@ -285,3 +377,20 @@ def _is_transient(exc: Exception) -> bool:
 
 class _HandlerFailed(Exception):
     pass
+
+
+def _cancellation_mode(event: dict[str, Any]) -> SpooltailCancellationMode | None:
+    if event.get("event_id") != "cancel":
+        return None
+    if "payload" not in event:
+        return "graceful"
+    payload = event["payload"]
+    match payload.get("mode") if isinstance(payload, dict) else None:
+        case "graceful":
+            return "graceful"
+        case "hard":
+            return "hard"
+        case "auto":
+            return "auto"
+        case _:
+            return None

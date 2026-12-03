@@ -20,7 +20,7 @@ classification, and suggested replay options.
 ## Progress
 
 - [x] (2026-05-20) Created future implementation plan.
-- [ ] Confirm freeze boundary and implementation strategy before code changes.
+- [ ] Confirm the released compatibility boundary and implementation strategy.
 - [ ] Inventory current DLQ record schema and Studio DLQ views.
 - [ ] Design additive diagnosis bundle schema.
 - [ ] Implement bundle capture, persistence, replay display, and tests.
@@ -77,9 +77,9 @@ Definitions:
 
 ## Compatibility Boundary
 
-Compatibility boundary: `v1.4.11` production freeze. DLQ diagnosis changes
-persisted Redis data and API response shapes. Use `$production-freeze-guard`
-and `$implementation-strategy` before editing code.
+DLQ diagnosis changes persisted Redis data and API response shapes. Use
+`$implementation-strategy` to assess these changes against the latest release
+tag before editing code.
 
 Default compatibility posture: preserve old DLQ record reads and add optional
 diagnosis fields. Never require existing records to have diagnosis data. Avoid

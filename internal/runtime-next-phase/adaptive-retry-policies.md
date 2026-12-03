@@ -21,7 +21,7 @@ dead-letter, requeue, or stop.
 ## Progress
 
 - [x] (2026-05-20) Created future implementation plan.
-- [ ] Confirm freeze boundary and implementation strategy before code changes.
+- [ ] Confirm the released compatibility boundary and implementation strategy.
 - [ ] Inventory current `RetryPolicy` behavior and status/DLQ contracts.
 - [ ] Design adaptive retry decision inputs and outputs.
 - [ ] Implement policy evaluation, tests, and Studio visibility.
@@ -76,10 +76,9 @@ Definitions:
 
 ## Compatibility Boundary
 
-Compatibility boundary: `v1.4.11` production freeze. Adaptive retry can affect
-task timing, status history, DLQ records, RabbitMQ retry headers, and Studio
-response shapes. Use `$production-freeze-guard` and `$implementation-strategy`
-before editing code.
+Adaptive retry can affect task timing, status history, DLQ records, RabbitMQ
+retry headers, and Studio response shapes. Use `$implementation-strategy` to
+assess these changes against the latest release tag before editing code.
 
 Default compatibility posture: preserve existing `RetryPolicy` behavior as the
 default path. Add adaptive policies as opt-in configuration or as internal

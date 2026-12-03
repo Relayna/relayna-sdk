@@ -212,9 +212,11 @@ boundaries:
 
 Studio deployment is now packaged separately as `relayna-studio`. The SDK keeps
 the runtime and contract packages; the deployable Studio backend and frontend do
-not ship under the root `relayna` distribution. The SDK, Studio backend, and
-Studio frontend now share the same stable SemVer release line. The current
-release version is `1.14.0`, and the backend requires `relayna>=1.14.0`.
+not ship under the root `relayna` distribution. The Studio backend requires
+`relayna>=1.14.0`.
+
+SDK 1.15.0 adds [Spooltail live feedback and cancellation](docs/spooltail.md).
+See the [SDK changelog](CHANGELOG.md) for version and compatibility details.
 
 Version 1.14.0 adds reusable, environment-scoped Loki, Prometheus, and Tempo
 profiles with encrypted credentials, connection tests, and service-registration
