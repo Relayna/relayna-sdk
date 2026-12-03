@@ -3,6 +3,8 @@ name: CI
 on:
   push:
   pull_request:
+  schedule:
+    - cron: "23 3 * * *"
 
 permissions:
   contents: read
@@ -10,7 +12,10 @@ permissions:
 jobs:
   sdk:
     name: sdk (py${{ matrix.python-version }})
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
+    env:
+      UV_LOCKED: "true"
     strategy:
       fail-fast: false
       matrix:
@@ -18,6 +23,8 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -31,16 +38,7 @@ jobs:
         run: make sync
 
       - name: Run SDK format check
-        run: make format
-
-      - name: Verify SDK formatting left no changes
-        run: git diff --exit-code
-
-      - name: Run SDK autofix check
-        run: make fix
-
-      - name: Verify SDK fixes left no changes
-        run: git diff --exit-code
+        run: make format-check
 
       - name: Run SDK lint
         run: make lint
@@ -48,8 +46,15 @@ jobs:
       - name: Run SDK typecheck
         run: make typecheck
 
-      - name: Enforce SDK tests and coverage
+      - name: Run SDK unit tests and enforce coverage
         run: make coverage
+
+      - name: Upload SDK coverage report
+        uses: actions/upload-artifact@v4
+        with:
+          name: sdk-coverage-py${{ matrix.python-version }}
+          path: coverage.xml
+          if-no-files-found: error
 
       - name: Build SDK artifacts
         run: uv build
@@ -85,18 +90,16 @@ jobs:
               importlib.import_module(name)
           PY
 
-
   security:
     name: security hardening
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      security-events: write
     steps:
       - name: Check out repository
+        id: checkout
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -104,25 +107,30 @@ jobs:
           python-version: "3.13"
 
       - name: Install uv
+        id: uv
         uses: astral-sh/setup-uv@v5
 
-      - name: Sync SDK dependencies
-        run: make sync
-
-      - name: Audit SDK dependencies
+      - name: Audit locked SDK dependencies with pip-audit
         run: make security-sdk
 
-      - name: Scan repository filesystem with Trivy
+      - name: Scan for high and critical vulnerabilities with Trivy
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
         uses: aquasecurity/trivy-action@v0.36.0
         with:
           scan-type: fs
           scan-ref: .
+          skip-dirs: .venv,dist,site
           severity: HIGH,CRITICAL
           exit-code: "1"
           ignore-unfixed: true
           trivyignores: .trivyignore.yaml
 
+      - name: Scan SDK Python source with Bandit
+        if: ${{ !cancelled() && steps.uv.outcome == 'success' }}
+        run: uv tool run --from bandit==1.9.4 bandit -r src/relayna --severity-level medium --confidence-level high
+
       - name: Detect committed secrets
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
         env:
           GITLEAKS_VERSION: 8.30.1
           GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
@@ -135,7 +143,6 @@ jobs:
           tar -xzf "$archive" -C "$RUNNER_TEMP" gitleaks
           "$RUNNER_TEMP/gitleaks" git --redact --log-opts='--full-history HEAD' .
 
-      - name: Run Semgrep
-        uses: semgrep/semgrep-action@v1
-        with:
-          config: .semgrep.yml
+      - name: Scan for hardcoded tokens with Semgrep
+        if: ${{ !cancelled() && steps.uv.outcome == 'success' }}
+        run: uv tool run --from semgrep==1.187.0 semgrep scan --config .semgrep.yml --metrics off --disable-version-check --error
