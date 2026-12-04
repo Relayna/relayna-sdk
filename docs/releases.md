@@ -13,7 +13,7 @@ Set the version in `pyproject.toml`, refresh `uv.lock`, and add a
 Run the manual workflow from that revision to preview an SDK release.
 
 ```sh
-gh workflow run release.yml -f release_tag=sdk-v1.15.0
+gh workflow run release.yml -f release_tag=sdk-v1.16.0
 ```
 
 The preview produces a downloadable workflow artifact. To publish the
@@ -21,9 +21,9 @@ verified revision, push its matching `sdk-vX.Y.Z` tag. Install a specific
 release by downloading its wheel and `SHA256SUMS` from GitHub Releases.
 
 ```sh
-gh release download sdk-v1.14.0 --repo Relayna/relayna-sdk
+gh release download sdk-v1.16.0 --repo Relayna/relayna-sdk
 shasum -a 256 -c SHA256SUMS
-python -m pip install ./relayna-1.14.0-py3-none-any.whl
+python -m pip install ./relayna-1.16.0-py3-none-any.whl
 ```
 
 For source installs, use `pip install 'relayna @ git+https://github.com/Relayna/relayna-sdk.git'`.

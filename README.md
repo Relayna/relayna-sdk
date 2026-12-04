@@ -215,7 +215,8 @@ the runtime and contract packages; the deployable Studio backend and frontend do
 not ship under the root `relayna` distribution. The Studio backend requires
 `relayna>=1.14.0`.
 
-SDK 1.15.0 adds [Spooltail live feedback and cancellation](docs/spooltail.md).
+SDK 1.16.0 adds [resumable Spooltail child completion](docs/spooltail.md#await-a-child-task-while-accepting-feedback)
+and [blocking claims for resident workers](docs/spooltail.md#wait-for-work-in-a-resident-worker).
 See the [SDK changelog](CHANGELOG.md) for version and compatibility details.
 
 Version 1.14.0 adds reusable, environment-scoped Loki, Prometheus, and Tempo
