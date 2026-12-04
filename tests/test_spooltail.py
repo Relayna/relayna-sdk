@@ -396,6 +396,30 @@ async def test_worker_loop_continues_after_transient_failure_and_stops_after_tas
 
 
 @pytest.mark.asyncio
+async def test_blocking_claim_only_in_continuous_worker(mock_connection):
+    handler = AsyncMock()
+    worker = SpooltailTaskConsumer(client=mock_connection, handler=handler, idle_retry_seconds=60)
+    with pytest.raises(ValueError, match="claim_wait_ms"):
+        await worker.run_forever(claim_wait_ms=30_001)
+
+    mock_connection.claim.return_value = None
+    assert not await worker.run_once()
+    mock_connection.claim.assert_awaited_once_with("relayna.tasks", "relayna.workers", lease_ms=30_000)
+
+    async def claim(*args, **kwargs):
+        assert kwargs["wait_ms"] == 500
+        if mock_connection.claim.await_count == 2:
+            return None
+        worker.stop()
+        return SimpleNamespace(record=SimpleNamespace(event={}))  # Invalid work is durably dead-lettered.
+
+    mock_connection.claim.side_effect = claim
+    await asyncio.wait_for(worker.run_forever(claim_wait_ms=500), timeout=1)
+    assert mock_connection.claim.await_count == 3
+    mock_connection.settle.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 async def test_failed_renewal_cancels_handler_without_settling_stale_lease(mock_connection: AsyncMock) -> None:
     cancelled = asyncio.Event()
 

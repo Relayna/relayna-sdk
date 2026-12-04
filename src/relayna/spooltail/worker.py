@@ -210,11 +210,25 @@ class SpooltailTaskConsumer:
         """Stop polling after the current delivery finishes."""
         self._stop.set()
 
-    async def run_forever(self) -> None:
+    async def run_forever(self, *, claim_wait_ms: int = 0) -> None:
+        """Serve until stopped, optionally waiting at the broker for each claim.
+
+        Stop drains the outstanding claim and any delivery it acquires.
+        """
+        if not 0 <= claim_wait_ms <= 30_000:
+            raise ValueError("claim_wait_ms must be 0..30000")
         from relayna_spooltail import StaleLeaseError  # ty: ignore[unresolved-import]
 
         while not self._stop.is_set():
             try:
+                if claim_wait_ms:
+                    lease = await self._client.claim(
+                        self._task_topic, self._group, lease_ms=self._lease_ms, wait_ms=claim_wait_ms
+                    )
+                    if lease is not None:
+                        await self._handle_lease(lease)
+                    # An empty blocking claim already waited. Re-arm without an idle poll gap.
+                    continue
                 if await self.run_once():
                     continue
             except Exception as exc:
@@ -228,11 +242,14 @@ class SpooltailTaskConsumer:
 
     async def run_once(self) -> bool:
         """Poll once and process a delivery. Return False if there was no available work."""
-        from relayna_spooltail import SettlementAction  # ty: ignore[unresolved-import]
-
         lease = await self._client.claim(self._task_topic, self._group, lease_ms=self._lease_ms)
         if lease is None:
             return False
+        await self._handle_lease(lease)
+        return True
+
+    async def _handle_lease(self, lease: Lease) -> None:
+        from relayna_spooltail import SettlementAction  # ty: ignore[unresolved-import]
 
         try:
             task = TaskEnvelope.model_validate(lease.record.event)
@@ -241,7 +258,7 @@ class SpooltailTaskConsumer:
         except ValueError:
             logger.warning("Dead-lettering invalid Spooltail task")
             await self._client.settle(lease, SettlementAction.DEAD_LETTER)
-            return True
+            return
 
         context = SpooltailTaskContext(
             self._client,
@@ -273,7 +290,6 @@ class SpooltailTaskConsumer:
                     raise
                 # An exact replay is safe even if the first request already acknowledged the lease.
                 await self._client.complete(lease, self._status_topic, payload, **completion_options)
-        return True
 
     async def _process(
         self, lease: Lease, task: TaskEnvelope, context: SpooltailTaskContext

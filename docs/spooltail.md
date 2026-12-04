@@ -379,3 +379,18 @@ An expired journal cursor returns 410. A task ID filter reads the latest status
 directly. Replay requires the original work record and terminal failure to
 remain available. Invalid native work records that cannot become valid SDK
 tasks are quarantined by the broker and are outside the SDK recovery routes.
+
+### Waiting for work in a continuously running worker
+
+Use `await consumer.run_forever(claim_wait_ms=5000)` to park an empty claim at the
+broker for up to five seconds. The worker can receive eligible work during that
+interval and immediately opens another claim on timeout. Transient failures use
+the configured idle retry backoff. Choose a wait within the worker's shutdown
+budget: `stop()` drains an outstanding claim and finishes any delivery it acquires.
+
+The range is 0–30,000 milliseconds. Zero uses the existing polling loop.
+`run_once()` always uses an immediate claim, including in KEDA ScaledJobs.
+Opting in requires the broker with the WaitClaim RPC and the matching
+`relayna-spooltail` Python client with the `wait_ms` claim argument. The 0.0.7
+release predates these additions. During rollout, deploy the broker and client
+before enabling the option.
