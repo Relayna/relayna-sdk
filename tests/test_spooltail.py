@@ -20,6 +20,7 @@ from relayna.spooltail import (
     SpooltailTaskContext,
     create_spooltail_status_router,
     spooltail_task_event,
+    wait_for_spooltail_task,
 )
 
 
@@ -62,12 +63,111 @@ def mock_connection(monkeypatch: pytest.MonkeyPatch):
             DEADLINE_EXCEEDED="deadline",
             INVALID_ARGUMENT="invalid",
             FAILED_PRECONDITION="failed_precondition",
+            UNIMPLEMENTED="unimplemented",
         ),
     )
     monkeypatch.setitem(sys.modules, "relayna_spooltail", sdk)
     monkeypatch.setitem(sys.modules, "grpc", grpc)
     monkeypatch.setitem(sys.modules, "grpc.aio", grpc.aio)
     return native
+
+
+def _status(task_id, status, event_id, **fields):
+    event = {"task_id": task_id, "status": status, "event_id": event_id, **fields}
+    return SimpleNamespace(kind="status", event_id=event_id, data=event, event=event)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("status", "after"), [("completed", None), ("failed", "done"), ("cancelled", None)])
+async def test_wait_for_retained_child_completion(mock_connection, status, after):
+    mock_connection.latest.return_value = _status("child", status, "done", result={"value": 5})
+    result = await wait_for_spooltail_task(mock_connection, "status", "child", after=after)
+    assert (result.task_id, result.status, result.event_id, result.result) == ("child", status, "done", {"value": 5})
+    mock_connection.subscribe.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_wait_for_children_closes_superseded_subscription(mock_connection):
+    mock_connection.latest.return_value = None
+    child_ids = ("already-selected", "obsolete", "revision-2")
+    opened = {task_id: asyncio.Event() for task_id in child_ids}
+    closed = {task_id: asyncio.Event() for task_id in child_ids}
+    completed = asyncio.Event()
+
+    async def subscribe(topic, task_id, *, after):
+        assert topic == "status" and after is None
+        try:
+            opened[task_id].set()
+            yield SimpleNamespace(kind="ready")
+            await completed.wait()
+            yield _status(task_id, "completed", "final")
+            pytest.fail("A finished child watch should close the stream")
+        finally:
+            closed[task_id].set()
+
+    mock_connection.subscribe = subscribe
+    async with asyncio.timeout(2), asyncio.TaskGroup() as group:
+        first = group.create_task(wait_for_spooltail_task(mock_connection, "status", child_ids[0]))
+        obsolete = group.create_task(wait_for_spooltail_task(mock_connection, "status", child_ids[1]))
+        await asyncio.gather(opened[child_ids[0]].wait(), opened[child_ids[1]].wait())
+        obsolete.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await obsolete
+        assert closed[child_ids[1]].is_set()
+        replacement = group.create_task(wait_for_spooltail_task(mock_connection, "status", child_ids[2]))
+        await opened[child_ids[2]].wait()
+        completed.set()
+    assert [first.result().task_id, replacement.result().task_id] == [child_ids[0], child_ids[2]]
+    assert all(event.is_set() for event in closed.values())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("disconnect", [None, _RpcError("unavailable")])
+async def test_wait_for_child_reconnects_from_last_status(mock_connection, disconnect):
+    mock_connection.latest.side_effect = [None, _status("child", "failed", "final")]
+    cursors = []
+
+    async def subscribe(topic, task_id, *, after):
+        cursors.append(after)
+        yield SimpleNamespace(kind="ready")
+        if after != "running":
+            yield _status(task_id, "processing", "running")
+            if disconnect is not None:
+                raise disconnect
+        else:
+            yield _status(task_id, "failed", "final", message="Child failed")
+
+    mock_connection.subscribe = subscribe
+    terminal = await wait_for_spooltail_task(mock_connection, "status", "child", after="submitted", max_retries=1)
+    assert cursors == ["submitted", "running"]
+    assert (terminal.status, terminal.message) == ("failed", "Child failed")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", [_CursorGap(), _RpcError("unavailable"), _RpcError("invalid"), None])
+async def test_wait_for_child_surfaces_subscription_errors(mock_connection, error):
+    mock_connection.latest.return_value = _status("child", "completed", "final")
+
+    async def subscribe(topic, task_id, *, after):
+        assert after == "missing"
+        yield SimpleNamespace(kind="ready")
+        if error is not None:
+            raise error
+
+    mock_connection.subscribe = subscribe
+    with pytest.raises(type(error) if error is not None else _SubscriptionFailed) as caught:
+        await wait_for_spooltail_task(mock_connection, "status", "child", after="missing", max_retries=0)
+    if error is not None:
+        assert caught.value is error
+
+
+@pytest.mark.asyncio
+async def test_wait_for_child_rejects_invalid_input_and_mismatched_status(mock_connection):
+    with pytest.raises(ValueError, match="max_retries"):
+        await wait_for_spooltail_task(mock_connection, "status", "child", max_retries=-1)
+    mock_connection.latest.return_value = _status("different-child", "completed", "final")
+    with pytest.raises(ValueError, match="different task"):
+        await wait_for_spooltail_task(mock_connection, "status", "child")
 
 
 def test_invalid_backend_configuration() -> None:
@@ -396,6 +496,57 @@ async def test_worker_loop_continues_after_transient_failure_and_stops_after_tas
 
 
 @pytest.mark.asyncio
+async def test_blocking_claim_rearms_after_timeout_and_drains_on_stop(mock_connection):
+    claim_started = asyncio.Event()
+    admit = asyncio.Event()
+    handler = AsyncMock()
+    worker = SpooltailTaskConsumer(client=mock_connection, handler=handler, idle_retry_seconds=60)
+    with pytest.raises(ValueError, match="claim_wait_ms"):
+        await worker.run_forever(claim_wait_ms=30_001)
+
+    mock_connection.claim.return_value = None
+    assert not await worker.run_once()
+    mock_connection.claim.assert_awaited_once_with("relayna.tasks", "relayna.workers", lease_ms=30_000)
+
+    async def claim(topic, group, *, lease_ms, wait_ms):
+        assert (topic, group, lease_ms, wait_ms) == ("relayna.tasks", "relayna.workers", 30_000, 500)
+        if mock_connection.claim.await_count == 2:
+            return None
+        claim_started.set()
+        await admit.wait()
+        return SimpleNamespace(generation=1, record=SimpleNamespace(event={"task_id": "task"}))
+
+    mock_connection.claim.side_effect = claim
+    async with asyncio.timeout(2), asyncio.TaskGroup() as group:
+        serving = group.create_task(worker.run_forever(claim_wait_ms=500))
+        await claim_started.wait()
+        worker.stop()
+        assert not serving.done()
+        admit.set()
+    assert mock_connection.claim.await_count == 3
+    handler.assert_awaited_once()
+    assert mock_connection.complete.await_args.args[2]["status"] == "completed"
+
+
+@pytest.mark.asyncio
+async def test_blocking_claim_propagates_unsupported_broker_and_legacy_client(mock_connection):
+    worker = SpooltailTaskConsumer(client=mock_connection, handler=AsyncMock(), idle_retry_seconds=0.001)
+    mock_connection.claim.side_effect = [_RpcError("unavailable"), _RpcError("unimplemented")]
+    with pytest.raises(_RpcError, match="unimplemented"):
+        await asyncio.wait_for(worker.run_forever(claim_wait_ms=100), timeout=1)
+    assert mock_connection.claim.await_count == 2
+
+    async def old_claim(topic, group, *, lease_ms):
+        worker.stop()
+        return None
+
+    mock_connection.claim = old_claim
+    with pytest.raises(TypeError, match="wait_ms"):
+        await worker.run_forever(claim_wait_ms=100)
+    await asyncio.wait_for(worker.run_forever(), timeout=1)
+
+
+@pytest.mark.asyncio
 async def test_failed_renewal_cancels_handler_without_settling_stale_lease(mock_connection: AsyncMock) -> None:
     cancelled = asyncio.Event()
 
@@ -475,6 +626,57 @@ async def test_transient_status_publish_failure_preserves_lease_recovery(mock_co
 
 spooltail_target = os.environ.get("SPOOLTAIL_TEST_TARGET")
 real_broker = pytest.mark.skipif(not spooltail_target, reason="set SPOOLTAIL_TEST_TARGET to a local Spooltail broker")
+
+
+@real_broker
+@pytest.mark.asyncio
+async def test_live_child_completion_replays_and_reports_gaps():
+    from relayna_spooltail import CursorGapError, SpooltailClient
+
+    assert spooltail_target is not None
+    scope = uuid4().hex
+    task_topic, status_topic = f"{scope}.tasks", f"{scope}.status"
+
+    async with asyncio.timeout(5), SpooltailClient(spooltail_target, tls=False) as client:
+        await client.publish(task_topic, spooltail_task_event({"task_id": "child"}))
+        await client.publish(status_topic, {"task_id": "child", "event_id": "running", "status": "processing"})
+        worker = SpooltailTaskConsumer(
+            client=client, handler=AsyncMock(), task_topic=task_topic, status_topic=status_topic
+        )
+        async with asyncio.TaskGroup() as group:
+            child = group.create_task(wait_for_spooltail_task(client, status_topic, "child", after="running"))
+            assert await worker.run_once()
+        terminal = child.result()
+        assert terminal.status == "completed" and terminal.event_id is not None
+        assert await wait_for_spooltail_task(client, status_topic, "child", after=terminal.event_id) == terminal
+        with pytest.raises(CursorGapError) as gap:
+            await wait_for_spooltail_task(client, status_topic, "child", after="missing")
+        assert gap.value.earliest_event_id == "running"
+
+
+@real_broker
+@pytest.mark.skipif(not os.getenv("SPOOLTAIL_TEST_BLOCKING_CLAIMS"), reason="requires the WaitClaim RPC")
+@pytest.mark.asyncio
+async def test_live_resident_worker_processes_work_appended_during_claim():
+    from relayna_spooltail import SpooltailClient
+
+    assert spooltail_target is not None
+    scope = uuid4().hex
+    task_topic, status_topic = f"{scope}.tasks", f"{scope}.status"
+
+    async def handle(task, context):
+        await context.publish_status(status="completed", result={"value": task.payload["value"]})
+        worker.stop()
+
+    async with asyncio.timeout(5), SpooltailClient(spooltail_target, tls=False) as client:
+        worker = SpooltailTaskConsumer(client=client, handler=handle, task_topic=task_topic, status_topic=status_topic)
+        async with asyncio.TaskGroup() as group:
+            group.create_task(worker.run_forever(claim_wait_ms=2000))
+            await asyncio.sleep(0.05)
+            await client.publish(task_topic, spooltail_task_event({"task_id": "child", "payload": {"value": 42}}))
+            terminal = await wait_for_spooltail_task(client, status_topic, "child")
+        assert terminal.status == "completed" and terminal.result == {"value": 42}
+        assert not await worker.run_once()
 
 
 @real_broker

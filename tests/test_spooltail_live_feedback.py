@@ -22,6 +22,7 @@ from relayna.spooltail import (
     SpooltailTaskContext,
     create_spooltail_status_router,
     spooltail_task_event,
+    wait_for_spooltail_task,
 )
 
 _TARGET = os.environ.get("SPOOLTAIL_TEST_TARGET")
@@ -48,6 +49,66 @@ async def _serve(app: FastAPI) -> AsyncIterator[str]:
         finally:
             server.should_exit = True
             await serving
+
+
+@pytest.mark.skipif(not (_TARGET and _BROKER_WS), reason="requires a live Spooltail broker with WebSocket control")
+@pytest.mark.asyncio
+async def test_live_parent_replaces_waiting_child_after_feedback() -> None:
+    from relayna_spooltail import SpooltailClient
+
+    assert _TARGET is not None and _BROKER_WS is not None
+    scope = uuid4().hex
+    parents, children, status, feedback = (f"{scope}.{name}" for name in ("parents", "children", "status", "feedback"))
+    waiting = asyncio.Event()
+    replaced = asyncio.Event()
+
+    async with (
+        asyncio.timeout(5),
+        SpooltailClient(_TARGET, tls=False) as client,
+        SpooltailFeedbackSession(
+            _BROKER_WS, task_topic=parents, status_topic=status, feedback_topic=feedback
+        ) as session,
+    ):
+
+        async def submit_child(revision: int) -> str:
+            task_id = f"page-{revision}"
+            await client.publish(
+                children, spooltail_task_event(TaskEnvelope(task_id=task_id, payload={"revision": revision}))
+            )
+            return task_id
+
+        async def aggregate(task: TaskEnvelope, context: SpooltailTaskContext) -> None:
+            initial = await submit_child(1)
+            async with aclosing(context.feedback()) as updates, asyncio.TaskGroup() as watches:
+                obsolete = watches.create_task(wait_for_spooltail_task(client, status, initial))
+                waiting.set()
+                update = await anext(updates)
+                obsolete.cancel()
+                with suppress(asyncio.CancelledError):
+                    await obsolete
+                replacement = await submit_child(update.payload["revision"])
+                replaced.set()
+                selected = await wait_for_spooltail_task(client, status, replacement)
+            await context.publish_status(status="completed", result=selected.result)
+
+        async def translate(task: TaskEnvelope, context: SpooltailTaskContext) -> None:
+            await context.publish_status(status="completed", result=task.payload)
+
+        parent = SpooltailTaskConsumer(
+            client=client, handler=aggregate, task_topic=parents, status_topic=status, feedback_topic=feedback
+        )
+        child = SpooltailTaskConsumer(client=client, handler=translate, task_topic=children, status_topic=status)
+        await client.publish(parents, spooltail_task_event(TaskEnvelope(task_id="parent")))
+        async with asyncio.TaskGroup() as group:
+            aggregate_once = group.create_task(parent.run_once())
+            await waiting.wait()
+            await session.send_feedback("parent", {"revision": 2}, feedback_id="revision-2")
+            await replaced.wait()
+            assert await child.run_once()
+            assert await child.run_once()
+        assert aggregate_once.result()
+        terminal = await wait_for_spooltail_task(client, status, "parent")
+        assert terminal.result == {"revision": 2}
 
 
 @pytest.mark.skipif(not (_TARGET and _BROKER_WS), reason="requires a live Spooltail broker with WebSocket control")

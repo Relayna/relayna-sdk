@@ -32,6 +32,14 @@ The examples use plaintext on loopback. For TLS, set `SPOOLTAIL_GRPC_TLS=on` on 
 
 Spooltail stores the task, its work lease, and its status history. A service can submit tasks over gRPC with `spooltail_task_event()` or over HTTP with the SDK router. Workers use gRPC to claim, renew, and settle leases. Use `run_once()` for a one-delivery job or `run_forever()` for a resident worker. A successful worker settlement commits the terminal result to the status topic, where another process can retrieve it after the worker exits.
 
+### Wait for work in a resident worker
+
+Use `await consumer.run_forever(claim_wait_ms=5000)` to wait at the broker for up to five seconds per claim. The broker wakes the claim when a task becomes eligible, including delayed retries and expired leases. On an empty timeout the worker opens another claim immediately. Transient RPC failures use `idle_retry_seconds` as backoff.
+
+`claim_wait_ms` accepts integers from 0 to 30,000. The default of zero uses polling, and `run_once()` always claims immediately for one-shot jobs such as KEDA ScaledJobs. `stop()` lets an outstanding claim finish and processes any delivery it acquires. Choose a wait that fits the deployment's shutdown budget.
+
+Positive waits require a broker with the `WaitClaim` RPC and a native `relayna-spooltail` client that accepts `claim(..., wait_ms=...)`. Spooltail 0.0.7 predates this support. With the new client, an old broker returns gRPC `UNIMPLEMENTED` for the opt-in. Update both before enabling the option.
+
 | Configure | Purpose |
 | --- | --- |
 | `SPOOLTAIL_DATA` | Broker journal and index directory. Mount persistent storage here to recover records and leases after a broker restart. |
@@ -244,6 +252,53 @@ async def translate(task, context):
 
 Feedback outcomes are nonterminal `feedback` events with `meta.spooltail_feedback` containing the ID, an `applied` or `rejected` disposition, and optional revision and reason. Use caller-safe reason codes. The status history retains outcomes independently of broker receipts. A crash between an effect, publication, and checkpointing can repeat an outcome, so deduplicate on the same feedback ID.
 
+#### Await a child task while accepting feedback
+
+Call `wait_for_spooltail_task(client, status_topic, child_id, after=cursor)` with a native Spooltail client. The helper returns a `StatusEventEnvelope` for `completed`, `failed`, or `cancelled`. It handles retained terminal statuses and defaults to two reconnect attempts from the last status event ID it received. Pass a saved event ID to resume after it, or omit `after` to start from retained status. An unavailable cursor raises the native client's `CursorGapError`. Reconcile the result or choose a new checkpoint in the parent. Use `asyncio.timeout()` for an overall wait limit.
+
+In this example, a parent selects one translation child. The application supplies `submit_child` and `apply_feedback`. They submit work with a stable task ID and return a new child ID when an accepted revision changes the page. Cancelling and awaiting the superseded wait closes its subscription. The old broker task has its own lifecycle.
+
+```python
+import asyncio
+from contextlib import aclosing
+
+from relayna.spooltail import wait_for_spooltail_task
+
+
+async def translate_page_with_feedback(task, context, client, status_topic):
+    child_id = await submit_child(task)
+    async with aclosing(context.feedback()) as updates:
+        pending_update = asyncio.create_task(anext(updates))
+        pending_child = asyncio.create_task(wait_for_spooltail_task(client, status_topic, child_id))
+        try:
+            while True:
+                ready, _ = await asyncio.wait((pending_update, pending_child), return_when=asyncio.FIRST_COMPLETED)
+                if pending_update in ready:
+                    update = pending_update.result()
+                    replacement = await apply_feedback(task, update)
+                    pending_update = asyncio.create_task(anext(updates))
+                    if replacement is not None and replacement != child_id:
+                        pending_child.cancel()
+                        await asyncio.gather(pending_child, return_exceptions=True)
+                        child_id = replacement
+                        pending_child = asyncio.create_task(wait_for_spooltail_task(client, status_topic, child_id))
+                        continue
+                if pending_child in ready:
+                    terminal = pending_child.result()
+                    break
+        finally:
+            pending_update.cancel()
+            pending_child.cancel()
+            await asyncio.gather(pending_update, pending_child, return_exceptions=True)
+
+    if terminal.status.lower() == "completed":
+        await context.publish_status(status="completed", result=terminal.result)
+    else:
+        await context.publish_status(status="failed", message=f"Child {child_id} {terminal.status}")
+```
+
+Keep one wait per selected child to aggregate several pages concurrently. If applying feedback requires an external final write, resolve and seal feedback before committing it as described above.
+
 ### Run the steering example
 
 `examples/spooltail_steering.py` generates a JSON report. A client watches the task progress and changes the title while the worker holds the lease. The worker resolves retained updates, seals feedback at the last resolved ID, and writes the report using the finalization ID as its idempotency key. The commands below use the Spooltail 0.0.7 broker and its published native Python wheel.
@@ -351,6 +406,15 @@ SPOOLTAIL_TEST_TARGET=127.0.0.1:7443 \
 ```
 
 The broker binary path enables the test that starts and restarts its own broker against a temporary journal.
+
+To test the opt-in blocking worker, start a broker built with `WaitClaim`. From the Relayna SDK root, install its matching native client into the development environment and run the live claim and completion tests.
+
+```bash
+make sync
+uv pip install --reinstall-package relayna-spooltail /path/to/relayna-spooltail/python
+SPOOLTAIL_TEST_TARGET=127.0.0.1:7443 SPOOLTAIL_TEST_BLOCKING_CLAIMS=1 \
+  uv run --no-sync pytest tests/test_spooltail.py
+```
 
 ## Retry a failed task or replay a dead letter
 
