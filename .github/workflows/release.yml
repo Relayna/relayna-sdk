@@ -62,9 +62,40 @@ jobs:
 
       - uses: anchore/sbom-action/download-syft@v0
 
-      - name: Generate SDK SBOM and distribution checksums
+      - name: Generate and verify SDK SBOM
+        id: sbom
         run: |
-          syft dist --output "spdx-json=relayna-sdk-$RELEASE_TAG.spdx.json"
+          version="${RELEASE_TAG#sdk-v}"
+          sbom_source=$(mktemp -d)
+          trap 'rm -rf "$sbom_source"' EXIT
+          python -m zipfile -e "dist/relayna-$version-py3-none-any.whl" "$sbom_source"
+          sbom="relayna-sdk-$RELEASE_TAG.spdx.json"
+          syft scan "dir:$sbom_source" \
+            --source-name relayna-wheel --source-version "$version" \
+            --output "spdx-json=$sbom"
+
+          python - "$sbom" "$version" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          path, version = sys.argv[1:]
+          sbom = json.loads(Path(path).read_text(encoding="utf-8"))
+          purl = f"pkg:pypi/relayna@{version}"
+          if not any(
+              package.get("name") == "relayna"
+              and package.get("versionInfo") == version
+              and any(
+                  ref.get("referenceType") == "purl" and ref.get("referenceLocator") == purl
+                  for ref in package.get("externalRefs", [])
+              )
+              for package in sbom.get("packages", [])
+          ):
+              raise SystemExit(f"SDK SBOM is missing {purl}")
+          PY
+
+      - name: Generate distribution checksums
+        run: |
           (cd dist && sha256sum *.whl *.tar.gz) > SHA256SUMS
 
       - name: Select release assets
