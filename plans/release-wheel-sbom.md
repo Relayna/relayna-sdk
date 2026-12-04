@@ -10,7 +10,7 @@ Every SDK release should publish an SPDX document that identifies the Relayna di
 
 - [x] (2026-12-04 16:38Z) Trace the root-only SPDX document to the workflow scan of the `dist` directory containing compressed distributions.
 - [x] (2026-12-04 16:40Z) Verify wheel extraction, cataloging, and package validation locally.
-- [ ] Run the hosted preview and inspect the uploaded SPDX file.
+- [x] (2026-12-04 16:41Z) Run the hosted preview and inspect the uploaded SPDX file.
 
 ## Surprises & Discoveries
 
@@ -23,7 +23,7 @@ Syft can report success while producing a document that describes only the scann
 
 ## Outcomes & Retrospective
 
-The release step generated an SPDX inventory with `pkg:pypi/relayna@1.16.0` from a fresh wheel using Syft. The SDK verification stack passed with 874 tests, 21 skips, and 98.18% line coverage. The hosted preview is the remaining check.
+The release step generated an SPDX inventory with `pkg:pypi/relayna@1.16.0` from a fresh wheel using Syft. The SDK verification stack passed with 874 tests, 21 skips, and 98.18% line coverage. The [hosted preview](https://github.com/Relayna/relayna-sdk/actions/runs/47378671625) produced the expected package entry, and both downloaded distributions matched the preview's checksums.
 
 ## Context and Orientation
 
