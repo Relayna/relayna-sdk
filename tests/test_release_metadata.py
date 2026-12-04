@@ -5,6 +5,7 @@ import subprocess
 import sys
 from importlib.metadata import requires
 from pathlib import Path
+from zipfile import ZipFile
 
 import pytest
 import yaml
@@ -84,6 +85,62 @@ def test_sdk_release_rejects_other_tags_and_missing_notes(release_checkout):
     (release_checkout / "CHANGELOG.md").write_text("## Unreleased\n")
     result = run_validator("sdk-v2.4.0", "--notes-out", "release-notes.md", cwd=release_checkout)
     assert "Unable to find CHANGELOG section" in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("package_version", "with_purl", "expected_success"),
+    [("2.4.0", True, True), ("2.4.0", False, False), ("2.3.0", True, False)],
+)
+def test_release_sbom_scans_unpacked_wheel_and_requires_version(tmp_path, package_version, with_purl, expected_success):
+    workflow = yaml.load((REPO_ROOT / ".github/workflows/release.yml").read_text(), Loader=yaml.BaseLoader)
+    step = next(step for step in workflow["jobs"]["prepare"]["steps"] if step.get("id") == "sbom")
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    with ZipFile(dist / "relayna-2.4.0-py3-none-any.whl", "w") as wheel:
+        wheel.writestr("relayna-2.4.0.dist-info/METADATA", "Name: relayna\nVersion: 2.4.0\n")
+
+    syft = tmp_path / "syft"
+    syft.write_text(
+        """#!/usr/bin/env python3
+import json
+import os
+import sys
+from pathlib import Path
+
+assert sys.argv[1] == "scan"
+source = Path(sys.argv[2].removeprefix("dir:"))
+assert source.is_absolute()
+assert (source / "relayna-2.4.0.dist-info/METADATA").read_text() == "Name: relayna\\nVersion: 2.4.0\\n"
+version = os.environ["SBOM_PACKAGE_VERSION"]
+package = {"name": "relayna", "versionInfo": version}
+if os.environ["SBOM_PACKAGE_PURL"] == "true":
+    package["externalRefs"] = [{"referenceType": "purl", "referenceLocator": f"pkg:pypi/relayna@{version}"}]
+output = sys.argv[sys.argv.index("--output") + 1].removeprefix("spdx-json=")
+Path(output).write_text(json.dumps({"spdxVersion": "SPDX-2.3", "packages": [package]}))
+"""
+    )
+    syft.chmod(0o755)
+    result = subprocess.run(
+        ["bash", "-e", "-c", step["run"]],
+        cwd=tmp_path,
+        env={
+            **os.environ,
+            "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
+            "RELEASE_TAG": "sdk-v2.4.0",
+            "SBOM_PACKAGE_VERSION": package_version,
+            "SBOM_PACKAGE_PURL": str(with_purl).lower(),
+        },
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
+    assert (tmp_path / "relayna-sdk-sdk-v2.4.0.spdx.json").is_file(), result.stderr
+    if expected_success:
+        assert result.returncode == 0, result.stderr
+    else:
+        assert result.returncode != 0
+        assert "SDK SBOM is missing pkg:pypi/relayna@2.4.0" in result.stderr
 
 
 @pytest.mark.parametrize(
