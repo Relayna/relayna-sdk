@@ -4,8 +4,31 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
-- Install and verify the Spooltail 0.0.8 wheel with `relayna-install-spooltail`.
-  Use the matching broker release to enable blocking claims in resident workers.
+## SDK 1.16.0 - 2026-12-04
+
+### Added
+
+- Await a Spooltail child task with `wait_for_spooltail_task()`. The helper
+  returns terminal status, resumes from the last event ID after a disconnect,
+  and surfaces replay gaps. A parent can cancel the wait when feedback replaces
+  the selected child.
+- Opt in to bounded blocking claims with `run_forever(claim_wait_ms=...)`.
+  Resident workers can pick up newly eligible tasks as they arrive.
+
+### Changed
+
+- Reduce Spooltail worker import time by loading web helpers on demand and
+  keeping the RabbitMQ consumer package out of the worker import path.
+- `relayna-install-spooltail` now installs the published Spooltail 0.0.8 wheel
+  and verifies its SHA-256 before installing it.
+- Run SDK CI on Python 3.13 and 3.14 with a coverage gate, distribution smoke
+  test, and dependency and repository security checks.
+
+### Compatibility
+
+- Use the Spooltail 0.0.8 or later broker and Python client together before
+  enabling blocking claims. `run_forever()` defaults to polling, and one-shot
+  workers use immediate claims through `run_once()`.
 
 ## SDK 1.15.0 - 2026-12-02
 
