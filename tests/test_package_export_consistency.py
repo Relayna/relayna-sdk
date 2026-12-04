@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import ast
 import importlib
+import subprocess
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1] / "src" / "relayna"
@@ -21,6 +23,35 @@ def test_package_all_names_exist_and_are_unique() -> None:
         assert len(exported) == len(set(exported)), f"{package_name}.__all__ contains duplicates"
         for name in exported:
             assert hasattr(package, name), f"{package_name}.__all__ exports missing name {name!r}"
+
+
+def test_spooltail_worker_keeps_web_and_rabbitmq_out_of_fresh_process() -> None:
+    script = """
+import sys
+
+import relayna.spooltail as spooltail
+from relayna.spooltail import SpooltailTaskConsumer, SpooltailTaskContext, wait_for_spooltail_task
+from relayna.spooltail.worker import SpooltailTaskConsumer as Worker
+
+assert SpooltailTaskConsumer is Worker
+assert SpooltailTaskContext and wait_for_spooltail_task
+assert not {'fastapi', 'starlette', 'aio_pika', 'aiormq', 'relayna.api', 'relayna.consumer',
+            'relayna.rabbitmq', 'relayna_spooltail', 'grpc', 'websockets'} & sys.modules.keys()
+assert set(spooltail.__all__) <= set(dir(spooltail))
+from relayna.spooltail import create_spooltail_status_router, request_spooltail_cancellation
+from relayna.spooltail.fastapi import create_spooltail_status_router as router
+from relayna.spooltail._cancellation import request_spooltail_cancellation as cancel
+assert create_spooltail_status_router is router
+assert request_spooltail_cancellation is cancel
+assert spooltail.create_spooltail_status_router is router
+"""
+    subprocess.run([sys.executable, "-c", script], check=True, timeout=10)
+
+
+def test_spooltail_lazy_export_discovery() -> None:
+    spooltail = importlib.import_module("relayna.spooltail")
+    assert set(spooltail.__all__) <= set(dir(spooltail))
+    assert not hasattr(spooltail, "unknown_export")
 
 
 def test_init_reexports_match_module_all_when_present() -> None:

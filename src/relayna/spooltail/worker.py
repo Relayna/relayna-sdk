@@ -7,15 +7,17 @@ from math import isfinite
 from typing import TYPE_CHECKING, Any, Literal
 from uuid import uuid4
 
-from ..consumer import RetryPolicy
 from ..contracts import StatusEventEnvelope, TaskEnvelope
 from ._feedback import SpooltailFeedback, _feedback_outcome_meta, _TaskFeedback
 from ._process import _PROCESS_STATUS_META, SpooltailProcessProfile, _ProcessStopUnconfirmed
+from ._rpc import _is_transient
 from .contracts import SpooltailCancellationMode
 from .profiles import SpooltailCellProfile
 
 if TYPE_CHECKING:
     from relayna_spooltail import Lease, SpooltailClient  # ty: ignore[unresolved-import]
+
+    from ..consumer import RetryPolicy
 
 logger = logging.getLogger(__name__)
 
@@ -207,14 +209,25 @@ class SpooltailTaskConsumer:
         self._stop = asyncio.Event()
 
     def stop(self) -> None:
-        """Stop polling after the current delivery finishes."""
+        """Finish any outstanding claim and its delivery, then stop claiming work."""
         self._stop.set()
 
-    async def run_forever(self) -> None:
+    async def run_forever(self, *, claim_wait_ms: int = 0) -> None:
+        """Serve until stopped. Opt in to bounded waits with a compatible broker and client."""
         from relayna_spooltail import StaleLeaseError  # ty: ignore[unresolved-import]
 
+        if type(claim_wait_ms) is not int or not 0 <= claim_wait_ms <= 30_000:
+            raise ValueError("claim_wait_ms must be an integer in 0..30000")
         while not self._stop.is_set():
             try:
+                if claim_wait_ms:
+                    lease = await self._client.claim(
+                        self._task_topic, self._group, lease_ms=self._lease_ms, wait_ms=claim_wait_ms
+                    )
+                    if lease is not None:
+                        await self._handle_lease(lease)
+                    # The broker already waited on an empty claim.
+                    continue
                 if await self.run_once():
                     continue
             except Exception as exc:
@@ -228,11 +241,14 @@ class SpooltailTaskConsumer:
 
     async def run_once(self) -> bool:
         """Poll once and process a delivery. Return False if there was no available work."""
-        from relayna_spooltail import SettlementAction  # ty: ignore[unresolved-import]
-
         lease = await self._client.claim(self._task_topic, self._group, lease_ms=self._lease_ms)
         if lease is None:
             return False
+        await self._handle_lease(lease)
+        return True
+
+    async def _handle_lease(self, lease: Lease) -> None:
+        from relayna_spooltail import SettlementAction  # ty: ignore[unresolved-import]
 
         try:
             task = TaskEnvelope.model_validate(lease.record.event)
@@ -241,7 +257,7 @@ class SpooltailTaskConsumer:
         except ValueError:
             logger.warning("Dead-lettering invalid Spooltail task")
             await self._client.settle(lease, SettlementAction.DEAD_LETTER)
-            return True
+            return
 
         context = SpooltailTaskContext(
             self._client,
@@ -273,7 +289,6 @@ class SpooltailTaskConsumer:
                     raise
                 # An exact replay is safe even if the first request already acknowledged the lease.
                 await self._client.complete(lease, self._status_topic, payload, **completion_options)
-        return True
 
     async def _process(
         self, lease: Lease, task: TaskEnvelope, context: SpooltailTaskContext
@@ -366,13 +381,6 @@ class SpooltailTaskConsumer:
         while True:
             await asyncio.sleep(self._lease_ms / 3000)
             await self._client.settle(lease, SettlementAction.RENEW, delay_ms=self._lease_ms)
-
-
-def _is_transient(exc: Exception) -> bool:
-    from grpc import StatusCode  # ty: ignore[unresolved-import]
-    from grpc.aio import AioRpcError  # ty: ignore[unresolved-import]
-
-    return isinstance(exc, AioRpcError) and exc.code() in {StatusCode.DEADLINE_EXCEEDED, StatusCode.UNAVAILABLE}
 
 
 class _HandlerFailed(Exception):
