@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+- Install and verify the Spooltail 0.0.8 wheel with `relayna-install-spooltail`.
+  Use the matching broker release to enable blocking claims in resident workers.
+
 ## SDK 1.15.0 - 2026-12-02
 
 ### Added

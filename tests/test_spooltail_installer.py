@@ -22,11 +22,11 @@ def test_installer_checks_the_release_wheel_before_installing(monkeypatch, expec
                 "gh",
                 "release",
                 "download",
-                "v0.0.7",
+                "v0.0.8",
                 "--repo",
                 "Relayna/relayna-spooltail",
                 "--pattern",
-                _install._WHEEL,
+                "relayna_spooltail-0.0.8-py3-none-any.whl",
                 "--dir",
             ]
             (Path(command[-1]) / _install._WHEEL).write_bytes(content)
