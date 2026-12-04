@@ -14,9 +14,9 @@ Install Relayna into your application environment. With `uv` and an authenticate
 relayna-install-spooltail
 ```
 
-The command downloads the official `relayna-spooltail` 0.0.7 wheel, verifies its SHA-256 digest, and installs it into the Python environment that runs the command. For automated deployment, run it after your environment sync and supply `GH_TOKEN` with read access to the Spooltail repository's contents. [Spooltail SDK release](https://github.com/Relayna/relayna-spooltail/releases/tag/v0.0.7)
+The command downloads the official `relayna-spooltail` 0.0.8 wheel, verifies its SHA-256 digest, and installs it into the Python environment that runs the command. For automated deployment, run it after your environment sync and supply `GH_TOKEN` with read access to the Spooltail repository's contents. [Spooltail SDK release](https://github.com/Relayna/relayna-spooltail/releases/tag/v0.0.8)
 
-Enable the broker's gRPC listener. The snippet below assumes the broker has been built with `cargo build --release --locked` from the Spooltail `v0.0.7` tag and runs on the same host as your application.
+Enable the broker's gRPC listener. The snippet below assumes the broker has been built with `cargo build --release --locked` from the Spooltail `v0.0.8` tag and runs on the same host as your application.
 
 ```bash
 SPOOLTAIL_DATA=./data \
@@ -38,7 +38,7 @@ Use `await consumer.run_forever(claim_wait_ms=5000)` to wait at the broker for u
 
 `claim_wait_ms` accepts integers from 0 to 30,000. The default of zero uses polling, and `run_once()` always claims immediately for one-shot jobs such as KEDA ScaledJobs. `stop()` lets an outstanding claim finish and processes any delivery it acquires. Choose a wait that fits the deployment's shutdown budget.
 
-Positive waits require a broker with the `WaitClaim` RPC and a native `relayna-spooltail` client that accepts `claim(..., wait_ms=...)`. Spooltail 0.0.7 predates this support. With the new client, an old broker returns gRPC `UNIMPLEMENTED` for the opt-in. Update both before enabling the option.
+Positive waits require Spooltail 0.0.8 or later for both the broker and native Python client. The 0.0.8 client receives gRPC `UNIMPLEMENTED` when it requests a blocking claim from an older broker.
 
 | Configure | Purpose |
 | --- | --- |
@@ -217,7 +217,7 @@ Use a stable application-generated ID for each logical update. The session retri
 
 Use `await context.feedback_history(after=cursor)` to read one retained page during the active attempt. It returns a list of up to 64 `SpooltailFeedback` values in broker order, with the same exclusive cursor and `CursorGapError` behavior. Use the final value's `feedback_id` for the next page or for `context.feedback(after=...)` to receive updates appended since that page. An empty list marks the current end of retained history.
 
-For finalization that includes an external write, use Spooltail 0.0.7 for both the broker and native Python client. After resolving retained updates, call `await context.seal_feedback(after=last_resolved_id)` before writing the artifact. Use `None` when no feedback has been resolved. Catch `relayna_spooltail.FeedbackPendingError` inside the handler, resolve the newer feedback, and retry the seal under the same lease. A successful seal closes admission to new feedback and returns a durable finalization ID. Use that ID to deduplicate external writes across attempts. The worker attaches it to successful terminal completion.
+For finalization that includes an external write, use Spooltail 0.0.7 or later for both the broker and native Python client. After resolving retained updates, call `await context.seal_feedback(after=last_resolved_id)` before writing the artifact. Use `None` when no feedback has been resolved. Catch `relayna_spooltail.FeedbackPendingError` inside the handler, resolve the newer feedback, and retry the seal under the same lease. A successful seal closes admission to new feedback and returns a durable finalization ID. Use that ID to deduplicate external writes across attempts. The worker attaches it to successful terminal completion.
 
 A translation supervisor can read ahead by one item while translating the current page and apply each ready update before dispatching the next page. In the following example, `state.apply_once` durably records the glossary change and ID, invalidates only pages affected by the changed terms, and returns the same disposition and revision if the attempt is repeated. `state.translate_missing_page` can reuse a compatible page from an earlier attempt. Those methods are service-owned.
 
@@ -301,13 +301,13 @@ Keep one wait per selected child to aggregate several pages concurrently. If app
 
 ### Run the steering example
 
-`examples/spooltail_steering.py` generates a JSON report. A client watches the task progress and changes the title while the worker holds the lease. The worker resolves retained updates, seals feedback at the last resolved ID, and writes the report using the finalization ID as its idempotency key. The commands below use the Spooltail 0.0.7 broker and its published native Python wheel.
+`examples/spooltail_steering.py` generates a JSON report. A client watches the task progress and changes the title while the worker holds the lease. The worker resolves retained updates, seals feedback at the last resolved ID, and writes the report using the finalization ID as its idempotency key. The commands below use the Spooltail 0.0.8 broker and its published native Python wheel.
 
 Build and start the broker in one terminal. Use a new checkout directory for `SPOOLTAIL_SRC`.
 
 ```bash
-export SPOOLTAIL_SRC="$HOME/spooltail-0.0.7"
-git clone --branch v0.0.7 https://github.com/Relayna/relayna-spooltail.git "$SPOOLTAIL_SRC"
+export SPOOLTAIL_SRC="$HOME/spooltail-0.0.8"
+git clone --branch v0.0.8 https://github.com/Relayna/relayna-spooltail.git "$SPOOLTAIL_SRC"
 cargo build --release --locked --manifest-path "$SPOOLTAIL_SRC/Cargo.toml"
 
 SPOOLTAIL_DATA="$SPOOLTAIL_SRC/steering-data" \
@@ -317,7 +317,7 @@ SPOOLTAIL_DATA="$SPOOLTAIL_SRC/steering-data" \
   "$SPOOLTAIL_SRC/target/release/spooltail"
 ```
 
-In another terminal, work from the Relayna SDK 1.15.0 checkout. Use `--no-sync` after installing the native wheel so `uv` leaves it in the environment.
+In another terminal, work from a Relayna SDK checkout whose installer pins Spooltail 0.0.8. Use `--no-sync` after installing the native wheel so `uv` leaves it in the environment.
 
 ```bash
 export RELAYNA_REPORT_DIR="$(mktemp -d)"
@@ -395,7 +395,7 @@ SPOOLTAIL_TEST_TARGET=127.0.0.1:7443 make test-spooltail
 
 Set `SPOOLTAIL_TEST_CANCEL=1` as well when running against a cancellation-capable broker.
 
-To exercise the extended modes and feedback, run the 0.0.7 broker and set its two endpoints and binary path.
+To exercise the extended modes and feedback, run the 0.0.8 broker and set its two endpoints and binary path.
 
 ```bash
 SPOOLTAIL_TEST_TARGET=127.0.0.1:7443 \
@@ -407,20 +407,17 @@ SPOOLTAIL_TEST_TARGET=127.0.0.1:7443 \
 
 The broker binary path enables the test that starts and restarts its own broker against a temporary journal.
 
-To test the opt-in blocking worker, start a broker built with `WaitClaim`. From the Relayna SDK root, install its matching native client into the development environment and run the live claim and completion tests.
+To test the opt-in blocking worker, start the 0.0.8 broker and enable the live blocking-claim test. The test target installs the matching wheel.
 
 ```bash
-make sync
-uv pip install --reinstall-package relayna-spooltail /path/to/relayna-spooltail/python
-SPOOLTAIL_TEST_TARGET=127.0.0.1:7443 SPOOLTAIL_TEST_BLOCKING_CLAIMS=1 \
-  uv run --no-sync pytest tests/test_spooltail.py
+SPOOLTAIL_TEST_TARGET=127.0.0.1:7443 SPOOLTAIL_TEST_BLOCKING_CLAIMS=1 make test-spooltail
 ```
 
 ## Retry a failed task or replay a dead letter
 
 Enable recovery on a private SDK operator service with `recovery_enabled=True` or set
 `RELAYNA_SPOOLTAIL_RECOVERY=on` for the reference service. Install the native
-Spooltail 0.0.7 wheel with `relayna-install-spooltail` to use topic replay and
+Spooltail wheel with `relayna-install-spooltail` to use topic replay and
 enumerate retained failures.
 
 Studio's **Failed Tasks** page can read the retained failure, submit a retry,

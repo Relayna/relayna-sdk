@@ -8,9 +8,9 @@ from sys import executable
 from tempfile import TemporaryDirectory
 
 _REPOSITORY = "Relayna/relayna-spooltail"
-_SDK_VERSION = "0.0.7"
+_SDK_VERSION = "0.0.8"
 _WHEEL = f"relayna_spooltail-{_SDK_VERSION}-py3-none-any.whl"
-_WHEEL_SHA256 = "e6550517f60c6a7da9f1123ad6245285c72fe7f3286585ca28c5bfc3842342e5"
+_WHEEL_SHA256 = "6cf781c04615d52bf583a9d2beb4f4f1ee4d6019a2a4b7faecc676ffffadf9ab"
 
 
 def main() -> None:
