@@ -32,21 +32,28 @@ theme:
   font: false
 nav:
   - Overview: index.md
-  - Getting Started: getting-started.md
-  - Spooltail Backend: spooltail.md
-  - Redis Topologies: redis-topologies.md
-  - Redis Keys: redis-keys.md
-  - Migration v1 to v2: migration-v1-to-v2.md
-  - JSON Transport Migration: json-transport-migration.md
-  - Components: components.md
-  - Runtime Controls: runtime-controls.md
-  - Observability: observability.md
-  - AKS Observability: aks-observability.md
-  - Execution Graphs: execution-graphs.md
-  - Workflow Topology: workflow-topology-plan.md
-  - Releases: releases.md
+  - Run your first task:
+      - RabbitMQ + Redis: quickstart-rabbitmq.md
+      - Spooltail: quickstart-spooltail.md
+  - Build a service:
+      - RabbitMQ integration: getting-started.md
+      - Spooltail integration: spooltail.md
+      - Workflow topology: workflow-topology-plan.md
+      - Components: components.md
+  - Operate and monitor:
+      - Runtime controls: runtime-controls.md
+      - Observability: observability.md
+      - Execution graphs: execution-graphs.md
+      - AKS observability: aks-observability.md
+      - Redis topologies: redis-topologies.md
+      - Redis keys: redis-keys.md
+  - Install and upgrade:
+      - Releases: releases.md
+      - Migration v1 to v2: migration-v1-to-v2.md
+      - JSON transport migration: json-transport-migration.md
   - Development: development.md
 markdown_extensions:
+  - md_in_html
   - admonition
   - toc:
       permalink: true
