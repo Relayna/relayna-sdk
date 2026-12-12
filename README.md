@@ -39,6 +39,10 @@ Python environment. For local development in this checkout, run
 
 ## Quickstart
 
+Starting from scratch? Follow the [RabbitMQ and Redis guide](docs/quickstart-rabbitmq.md)
+or the [Spooltail guide](docs/quickstart-spooltail.md) for Docker setup, a first
+task and cleanup.
+
 From a checkout with RabbitMQ and Redis running locally, run
 [the RabbitMQ example](examples/quickstart_rabbitmq.py).
 

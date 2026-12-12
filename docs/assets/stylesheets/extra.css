@@ -4,7 +4,8 @@
 :root,
 [data-md-color-scheme] {
   --md-text-font: var(--rn-font-family-sans);
-  --md-code-font: var(--rn-font-family-mono);
+  /* Keep the generated brand tokens intact while aligning code columns. */
+  --md-code-font: ui-monospace, "SFMono-Regular", Consolas, Menlo, monospace;
   --md-default-bg-color: var(--rn-color-canvas);
   --md-default-fg-color: var(--rn-color-text);
   --md-default-fg-color--light: var(--rn-color-text-secondary);
@@ -59,6 +60,21 @@ body {
   backdrop-filter: blur(14px);
   border-bottom: 1px solid var(--relayna-border);
   box-shadow: none;
+}
+
+.md-header .md-search__form {
+  background-color: var(--rn-color-surface);
+  border-radius: var(--rn-radius-small);
+  box-shadow: inset 0 0 0 1px var(--rn-color-border-control);
+}
+
+.md-header .md-search__input::placeholder {
+  color: var(--rn-color-text-secondary);
+  opacity: 1;
+}
+
+.md-nav__link--active {
+  font-weight: 600;
 }
 
 .md-tabs {
@@ -117,11 +133,24 @@ body {
 
 .md-typeset code,
 .md-typeset pre code {
-  font-size: 0.84rem;
+  font-size: 0.9em;
 }
 
 .md-typeset pre > code {
-  border-radius: 14px;
+  border-radius: var(--rn-radius-control);
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  tab-size: 4;
+}
+
+/* Leave room for Material's copy control without changing copied whitespace. */
+.md-typeset .md-code__nav + code {
+  padding-inline-end: 2.5rem;
+}
+
+.md-typeset .md-code__button {
+  color: var(--rn-color-text-secondary);
 }
 
 .md-typeset .admonition,
@@ -134,16 +163,91 @@ body {
 .md-typeset table:not([class]) {
   background: var(--rn-color-surface);
   border: 1px solid var(--relayna-border);
-  overflow: hidden;
+  overflow: auto;
 }
 
 .md-typeset table:not([class]) th {
   background: var(--rn-color-surface-subtle);
 }
 
-.md-typeset a {
+.md-typeset a:not(.headerlink) {
+  text-decoration-line: underline;
   text-decoration-thickness: 0.08em;
   text-underline-offset: 0.16em;
+}
+
+.md-typeset :is(a, button, summary):focus-visible {
+  outline: 2px solid var(--rn-color-focus);
+  outline-offset: 3px;
+}
+
+.md-typeset .relayna-paths ul {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+  gap: var(--rn-space-4);
+  margin-inline: 0;
+  padding: 0;
+}
+
+.md-typeset .relayna-paths ul > li {
+  display: flex;
+  flex-direction: column;
+  gap: var(--rn-space-3);
+  margin: 0;
+  padding: var(--rn-space-5);
+  background: var(--rn-color-canvas);
+  border: 1px solid var(--relayna-border);
+  border-radius: var(--rn-radius-control);
+}
+
+.md-typeset .relayna-paths p {
+  margin: 0;
+  line-height: 1.55;
+}
+
+.md-typeset .relayna-paths strong {
+  font-size: 1.2em;
+}
+
+.md-typeset .relayna-paths p:last-child {
+  margin-top: auto;
+}
+
+.md-typeset .relayna-paths a {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: var(--rn-size-touch);
+  padding: var(--rn-space-2) var(--rn-space-3);
+  background: var(--rn-color-action);
+  color: var(--rn-color-on-action);
+  border-radius: var(--rn-radius-small);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.md-typeset .relayna-paths a:hover {
+  background: var(--rn-color-action-hover);
+}
+
+.md-typeset details.relayna-compare {
+  font-size: 1em;
+  background: var(--rn-color-surface);
+  color: var(--rn-color-text);
+  border-radius: var(--rn-radius-control);
+  margin-block: 1em;
+}
+
+.md-typeset details.relayna-compare > summary {
+  border-radius: inherit;
+  background: var(--rn-color-surface-subtle);
+  color: var(--rn-color-link);
+  min-height: var(--rn-size-touch);
+  font-weight: 600;
+}
+
+.md-typeset details.relayna-compare > summary::before {
+  background-color: currentColor;
 }
 
 .md-top {
