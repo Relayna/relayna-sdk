@@ -12,7 +12,8 @@ A developer should be able to run either documented Python example twice against
 - [x] (2026-12-12 15:59Z) Add an opt-in test that runs each quickstart in two fresh processes and checks both outputs.
 - [x] (2026-12-12 16:10Z) Start the FastAPI orders service against real brokers and check the HTTP result, delivery and retry events.
 - [x] (2026-12-12 16:11Z) Run the wheel tests locally against RabbitMQ, Redis and Spooltail and verify the full stack.
-- [ ] Prepare the release metadata and open the ordered pull requests.
+- [x] (2026-12-12 16:12Z) Prepare SDK 1.17.0, run the release notes validator and verify the shared install command against the latest published wheel.
+- [x] (2026-12-12 16:14Z) Verify the 1.17.0 wheel, source distribution, coverage and release documentation. Stack the release change above the four topic branches.
 
 ## Surprises & Discoveries
 
@@ -28,9 +29,13 @@ The worker and the short-lived publisher shared a connection in the guide. The p
 
 2026-12-12, Codex. Running ty against the actual RabbitMQ script surfaced a pre-existing mismatch. The released topology protocol and routing strategies take Mapping, but the shared and sharded concrete classes annotate the same inputs as dict. Widen only those annotations to Mapping, preserve all routing implementations, exercise read-only mappings, and check both examples with the native client installed in CI.
 
+2026-12-12, Codex. Bump the SDK once at the top of the stack. Resolve the published tag once in the installation procedure and derive the filename from it. This keeps installation working before a release is published and prevents mismatched versions. Keep the manual preview command in the development guide and test it against the package version.
+
 ## Outcomes & Retrospective
 
 All three live tests passed with the integrated wheel. Each backend completed two independent tasks with the result 42. The FastAPI service returned the published order with one delivery, one acknowledgment and zero retries. Local verification passed with 888 tests, 24 optional skips and 98.17% coverage. The strict documentation and package builds passed.
+
+For 1.17.0 the standard suite passed 890 tests, with 24 skips and 98.17% coverage. The three installed-wheel onboarding tests passed. A separate run passed 56 Redis and Spooltail checks and skipped two that require a local broker executable. An existing 50 ms feedback timeout caused an extra retry under load during one coverage run. The serialized coverage run passed unchanged. The releases page and both quickstarts fit at 390 and 1280 pixels wide with copy controls.
 
 ## Context and Orientation
 
@@ -58,7 +63,9 @@ Use fresh task IDs and local throwaway services. Rebuild the wheel into an empty
 
 ## Artifacts and Notes
 
-Record the final local results here and the scope of each change in its pull request.
+The published 1.16.0 wheel and source distribution matched SHA256SUMS in a clean environment. The shell regression test also checks that a failed checksum prevents installation.
+
+A local measurement used a warm Spooltail 0.0.8 loopback broker and client on the integrated branch. Alternate default polling with a 2,000 ms blocking claim. Publish 25, 75, 125, 175 and 225 ms after starting each worker, cycling four times after a warm-up per mode. The median publish-to-handler latency was 138.91 ms with polling and 5.99 ms with blocking claims. Across five idle stops per mode, requested 50 ms after startup, median stop-to-exit time was 0.093 ms with polling and 1,958 ms with blocking claims. These measurements illustrate the existing shutdown tradeoff on this host. They are separate from the import speedup in the first change.
 
 ## Interfaces and Dependencies
 

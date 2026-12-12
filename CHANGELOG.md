@@ -4,6 +4,40 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+## SDK 1.17.0 - 2026-12-12
+
+### Added
+
+- Run a first task with RabbitMQ and Redis or with Spooltail. Each quickstart
+  provides local setup, a runnable Python example, a completed result and
+  cleanup instructions.
+- CI exercises the installed wheel against live services. It runs each example
+  twice and checks the FastAPI orders service for one delivery and zero retries.
+
+### Changed
+
+- Importing `RetryPolicy` for a Spooltail worker now avoids loading the RabbitMQ
+  and web runtimes. RabbitMQ worker exports load when first accessed.
+- The documentation opens with a backend comparison and separate setup
+  guides. All installation links point to one verified release procedure.
+- Shared and sharded topology annotations now accept read-only mappings,
+  matching the existing routing protocol.
+- Generate the release SBOM from the unpacked wheel and verify its package
+  version. Remove `orjson` from the optional benchmark dependencies.
+
+### Fixed
+
+- Use the two-argument RabbitMQ handler signature and omit the optional
+  consumer timeout on classic queues in the first-run examples.
+- Give each Spooltail example run a fresh task ID and wait for terminal
+  status before reading the result.
+
+### Compatibility
+
+- Existing `RetryPolicy` imports and serialized instances remain supported.
+  The class is now defined in `relayna.consumer`. Broker formats, stored
+  data and default polling behavior are unchanged.
+
 ## SDK 1.16.0 - 2026-12-04
 
 ### Added

@@ -235,6 +235,9 @@ the runtime and contract packages; the deployable Studio backend and frontend do
 not ship under the root `relayna` distribution. The Studio backend requires
 `relayna>=1.14.0`.
 
+SDK 1.17.0 adds [two runnable quickstarts](#quickstart) and reduces
+startup work for Spooltail workers that import `RetryPolicy`.
+
 SDK 1.16.0 adds [resumable Spooltail child completion](docs/spooltail.md#await-a-child-task-while-accepting-feedback)
 and [blocking claims for resident workers](docs/spooltail.md#wait-for-work-in-a-resident-worker).
 See the [SDK changelog](CHANGELOG.md) for version and compatibility details.
@@ -244,25 +247,25 @@ profiles with encrypted credentials, connection tests, and service-registration
 selectors. Existing manual configuration remains supported. Authenticated profiles
 use the existing settings encryption key; no SQL migration is needed. See the
 [observability profile guide](https://github.com/Relayna/relayna-studio/blob/main/docs/studio-observability-profiles.md) and
-[1.14.0 upgrade guide](docs/releases.md#upgrading-to-1140).
+[1.14.0 upgrade guide](https://github.com/Relayna/relayna-sdk/blob/7de2e923c3dec5edbd82dc7ff10ffa87dcd7bec8/docs/releases.md#upgrading-to-1140).
 
 Version 1.13.1 protects shared infrastructure during optional telemetry outages,
 pauses affected monitor queries with automatic recovery, and fixes PostgreSQL
 refresh/retention contention. It preserves existing APIs and the schema revision.
-See the [1.13.1 upgrade guide](docs/releases.md#upgrading-to-1131).
+See the [1.13.1 upgrade guide](https://github.com/Relayna/relayna-sdk/blob/7de2e923c3dec5edbd82dc7ff10ffa87dcd7bec8/docs/releases.md#upgrading-to-1131).
 
 Version 1.13.0 automatically applies bundled Studio PostgreSQL migrations before
 serving requests or starting workers, with advisory locking across replicas.
 The database role needs migration DDL privileges; separate migration jobs are
 optional. No schema change is added over 1.12.0. Follow the
-[1.13.0 upgrade and rollback guide](docs/releases.md#upgrading-to-1130).
+[1.13.0 upgrade and rollback guide](https://github.com/Relayna/relayna-sdk/blob/7de2e923c3dec5edbd82dc7ff10ffa87dcd7bec8/docs/releases.md#upgrading-to-1130).
 
 Version 1.12.0 added Incident Inbox, Recovery Center, Queue & Worker Cockpit,
 Reliability Goals & Alert Routing, Integration Doctor & Studio Health, and the
 Manrope brand/theme update. The combined Studio upgrade requires PostgreSQL
 revisions `0002_load_profiles -> 0003_incident_inbox -> 0003_recovery`; use a
 maintenance window and matching SDK/backend/frontend versions. Follow the
-[release upgrade and rollback guide](docs/releases.md#upgrading-to-1120),
+[release upgrade and rollback guide](https://github.com/Relayna/relayna-sdk/blob/7de2e923c3dec5edbd82dc7ff10ffa87dcd7bec8/docs/releases.md#upgrading-to-1120),
 including the distinction between a Recovery-only downgrade and full rollback
 to published 1.11.0. Upstream providers and periodic liveness instrumentation
 remain required where documented; missing data is not a healthy result.

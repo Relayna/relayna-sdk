@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: SDK version to preview, for example sdk-v1.14.0
+        description: SDK tag to preview (sdk-vX.Y.Z)
         required: true
         type: string
 
