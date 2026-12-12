@@ -90,6 +90,57 @@ jobs:
               importlib.import_module(name)
           PY
 
+  quickstarts:
+    name: Quickstarts against the installed wheel
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      rabbitmq:
+        image: rabbitmq:4.4-alpine
+        ports:
+          - 5672:5672
+        options: >-
+          --health-cmd "rabbitmq-diagnostics -q check_port_connectivity"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+      redis:
+        image: redis:8-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 3s --health-timeout 3s --health-retries 10
+      spooltail:
+        image: ghcr.io/relayna/relayna-spooltail:0.0.8
+        env:
+          SPOOLTAIL_GRPC_LISTEN: 0.0.0.0:7443
+          SPOOLTAIL_GRPC_TLS: "off"
+        ports:
+          - 7443:7443
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - uses: astral-sh/setup-uv@v5
+      - name: Install the built SDK wheel with locked dependencies
+        run: |
+          uv build --wheel
+          uv sync --locked --extra dev --no-install-project
+          uv pip install --no-deps dist/*.whl
+      - name: Install the pinned Spooltail client
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .venv/bin/relayna-install-spooltail
+      - name: Type-check the quickstarts with both clients installed
+        run: .venv/bin/ty check examples/quickstart_*.py
+      - name: Run both quickstarts twice and check the FastAPI service
+        env:
+          RELAYNA_TEST_QUICKSTARTS: "1"
+        run: .venv/bin/python -I -m pytest -q tests/test_quickstarts_live.py
+
   security:
     name: security hardening
     runs-on: ubuntu-latest

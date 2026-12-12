@@ -324,6 +324,7 @@ The example below shows the most common shape for a service:
 - one worker consumer
 
 ```python
+import os
 from uuid import uuid4
 
 from fastapi import FastAPI
@@ -353,8 +354,8 @@ from relayna.observability import RedisObservationStore, make_redis_observation_
 from relayna.rabbitmq import RelaynaRabbitClient
 from relayna.topology import SharedTasksSharedStatusTopology
 
-RABBITMQ_URL = "amqp://guest:guest@localhost:5672/"
-REDIS_URL = "redis://localhost:6379/0"
+RABBITMQ_URL = os.getenv("RABBITMQ_URL", "amqp://guest:guest@127.0.0.1:5672/")
+REDIS_URL = os.getenv("REDIS_URL", "redis://127.0.0.1:6379/0")
 OBSERVATION_STORE_PREFIX = "orders-observations"
 BROKER_DLQ_QUEUE_NAMES = ["orders.tasks.queue.dlq", "orders.aggregation.queue.0.dlq"]
 
@@ -382,8 +383,9 @@ async def handle_task(task: TaskEnvelope, context: TaskContext) -> None:
     await context.publish_status(status="completed", result={"order_id": task.payload["order_id"]})
 
 
+worker_rabbit = RelaynaRabbitClient(topology=topology)
 consumer = TaskConsumer(
-    rabbitmq=publisher,
+    rabbitmq=worker_rabbit,
     handler=handle_task,
     retry_policy=RetryPolicy(max_retries=3, delay_ms=30000),
     observation_sink=make_redis_observation_sink(worker_observation_store),
@@ -469,7 +471,11 @@ async def publish_example() -> str:
         await publisher.close()
 ```
 
-Notes:
+Start the FastAPI app and run the worker in a separate process as shown in
+[Worker Setup](#worker-setup). The app starts the status hub. It does not
+start the consumer. Initialize `worker_rabbit` before `consumer.run_forever()`
+and close it and `worker_observation_store.redis` when the worker exits.
+`publish_example()` closes only the publisher connection.
 
 - `create_relayna_lifespan(...)` creates and owns the Relayna FastAPI runtime.
 - `get_relayna_runtime(app)` gives you the initialized stores, stream, history
