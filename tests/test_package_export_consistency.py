@@ -48,6 +48,44 @@ assert spooltail.create_spooltail_status_router is router
     subprocess.run([sys.executable, "-c", script], check=True, timeout=10)
 
 
+def test_retry_enabled_spooltail_worker_keeps_web_and_rabbitmq_out_of_fresh_process() -> None:
+    script = """
+import sys
+
+import relayna.consumer as consumer
+from relayna.consumer import RetryPolicy
+from relayna.contracts import TaskEnvelope
+from relayna.spooltail import SpooltailTaskConsumer, SpooltailTaskContext, spooltail_task_event
+
+async def handle(task: TaskEnvelope, context: SpooltailTaskContext) -> None:
+    pass
+
+policy = RetryPolicy(max_retries=2, delay_ms=1000)
+worker = SpooltailTaskConsumer(client=object(), handler=handle, retry_policy=policy)
+assert set(consumer.__all__) <= set(dir(consumer))
+unexpected = {'fastapi', 'starlette', 'aio_pika', 'aiormq', 'relayna.rabbitmq',
+              'relayna.consumer.task_consumer', 'relayna.consumer.workflow_consumer'} & sys.modules.keys()
+assert not unexpected, unexpected
+
+assert consumer.context.RetryPolicy is RetryPolicy
+from relayna.consumer import TaskConsumer
+from relayna.consumer.task_consumer import TaskConsumer as RabbitWorker
+assert TaskConsumer is RabbitWorker
+assert consumer.TaskConsumer is RabbitWorker
+"""
+    subprocess.run([sys.executable, "-c", script], check=True, timeout=10)
+
+
+def test_consumer_lazy_exports_and_retry_policy_aliases() -> None:
+    import relayna.consumer as consumer
+    from relayna.consumer.context import RetryPolicy as ContextPolicy
+    from relayna.consumer.task_consumer import RetryPolicy as TaskPolicy
+
+    assert consumer.RetryPolicy is ContextPolicy is TaskPolicy
+    assert set(consumer.__all__) <= set(dir(consumer))
+    assert not hasattr(consumer, "unknown_export")
+
+
 def test_spooltail_lazy_export_discovery() -> None:
     spooltail = importlib.import_module("relayna.spooltail")
     assert set(spooltail.__all__) <= set(dir(spooltail))
@@ -59,7 +97,8 @@ def test_init_reexports_match_module_all_when_present() -> None:
         package_dir = init_path.parent
         package_name = package_dir.name
         tree = ast.parse(init_path.read_text())
-        for node in tree.body:
+        # Lazy exports declare their imports inside TYPE_CHECKING blocks.
+        for node in ast.walk(tree):
             if not isinstance(node, ast.ImportFrom):
                 continue
             if node.level != 1 or node.module is None:

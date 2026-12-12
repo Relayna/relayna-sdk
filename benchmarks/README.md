@@ -47,6 +47,53 @@ Pass benchmark-specific options through Make with `BENCHMARK_ARGS`:
 envelope benchmark. `make benchmark-redis-storage` is the matching convenience
 alias for the Redis-facing CPU benchmark.
 
+## Spooltail worker startup and pickup
+
+Measure imports separately from task pickup. A one-shot worker pays import
+costs on every launch. A resident worker pays them once. Importing
+`RetryPolicy` from `relayna.consumer` lets either worker configure retries
+without importing FastAPI or aio-pika. Importing `TaskConsumer` or a web
+router pulls in the corresponding runtime.
+
+After `make sync`, run this probe from the repository root. If the native
+Spooltail client is installed, the second case includes that client. Compare
+runs using the same Python and dependencies. The timer starts inside each
+fresh interpreter and excludes interpreter launch and broker connections.
+
+```bash
+uv run --no-sync python - <<'PY'
+import importlib.util
+import statistics
+import subprocess
+import sys
+
+minimal = "from relayna.spooltail import SpooltailTaskConsumer"
+worker = """
+from relayna.consumer import RetryPolicy
+from relayna.contracts import TaskEnvelope
+from relayna.spooltail import SpooltailTaskConsumer, SpooltailTaskContext, spooltail_task_event
+"""
+native = importlib.util.find_spec("relayna_spooltail") is not None
+if native:
+    worker += "from relayna_spooltail import SpooltailClient\n"
+print(sys.version, "native client included", native)
+for case, imports in [("minimal", minimal), ("retry-enabled", worker)]:
+    code = "import time\nt = time.perf_counter()\n" + imports
+    code += "\nprint((time.perf_counter() - t) * 1000)"
+    samples = [float(subprocess.check_output([sys.executable, "-c", code])) for _ in range(16)]
+    print(case, round(statistics.median(samples[1:]), 1), "ms")
+PY
+```
+
+For idle pickup, warm the broker and worker and measure from publish to
+handler entry. Compare default polling (250 ms idle delay) with
+`run_forever(claim_wait_ms=2000)` on Spooltail 0.0.8 or later for both broker
+and client. Vary publish timing across the polling interval. The broker can
+wake a blocking claim as soon as work arrives. Measure shutdown separately.
+`stop()` lets the current claim finish and processes any acquired task, so
+allow time for both the remaining wait and handler work. `run_once()`
+always claims immediately.
+
 ## Consumer processing benchmark
 
 `consumer-processing` measures Relayna's real inbound `TaskConsumer` operation
