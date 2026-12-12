@@ -2,13 +2,13 @@
 
 Relayna uses RabbitMQ and Redis by default. The optional Spooltail backend provides single-task submission, workers, and per-task status and results through Spooltail's native Python gRPC client.
 
-## RabbitMQ and Redis
-
-Use `RelaynaRabbitClient` to publish and `TaskConsumer(rabbitmq=..., handler=...)` to consume. Configure `SharedTasksSharedStatusTopology` with the RabbitMQ URL and task and status exchanges and queues. Set the Redis URL when constructing the FastAPI runtime with `create_relayna_lifespan(topology=..., redis_url=...)`. See the [complete RabbitMQ and Redis example](getting-started.md).
-
 ## Install and start Spooltail
 
-Install Relayna into your application environment. With `uv` and an authenticated GitHub CLI on `PATH`, run Relayna's installer from that environment.
+[Install the SDK](releases.md#install-a-release) in your application environment.
+You also need the native client and a running Spooltail broker. The optional
+`relayna[spooltail]` extra provides WebSocket support for steering.
+To install the native client, put `uv` and an authenticated GitHub CLI on
+`PATH` and run the following command in the same environment.
 
 ```bash
 relayna-install-spooltail
@@ -36,7 +36,9 @@ Spooltail stores the task, its work lease, and its status history. A service can
 
 Use `await consumer.run_forever(claim_wait_ms=5000)` to wait at the broker for up to five seconds per claim. The broker wakes the claim when a task becomes eligible, including delayed retries and expired leases. On an empty timeout the worker opens another claim immediately. Transient RPC failures use `idle_retry_seconds` as backoff.
 
-`claim_wait_ms` accepts integers from 0 to 30,000. The default of zero uses polling, and `run_once()` always claims immediately for one-shot jobs such as KEDA ScaledJobs. `stop()` lets an outstanding claim finish and processes any delivery it acquires. Choose a wait that fits the deployment's shutdown budget.
+`claim_wait_ms` accepts integers from 0 to 30,000. The default of zero uses polling, and `run_once()` always claims immediately for one-shot jobs such as KEDA ScaledJobs. `stop()` lets an outstanding claim finish and processes any delivery it acquires. Blocking claims can reduce the time an idle worker takes to pick up new work.
+Stopping an idle worker may take the rest of the claim interval. Leave room in
+your shutdown budget for that wait and for processing a final delivery.
 
 Positive waits require Spooltail 0.0.8 or later for both the broker and native Python client. The 0.0.8 client receives gRPC `UNIMPLEMENTED` when it requests a blocking claim from an older broker.
 
@@ -52,44 +54,67 @@ The producer, worker, and progress client can run independently. Keep the broker
 
 ## Run a worker and submit tasks
 
-Use the same broker target, task topic, and status topic in publishers, workers, and status readers. Workers in the same group share task claims. Separate groups receive independent deliveries for the same task topic, so use one group for workers that are meant to compete. Use distinct topic pairs to isolate applications.
+From the SDK checkout, run the example against the local broker.
+
+```bash
+python examples/quickstart_spooltail.py
+```
+
+Each invocation doubles 21 and prints the task ID, `completed` and a result
+of 42. The script waits up to 15 seconds. For a different endpoint, set
+`SPOOLTAIL_TARGET` to the gRPC host and port. Set `SPOOLTAIL_TLS=on` for TLS.
+
+Use the same broker target and topics in publishers, workers and status
+readers. Workers in the same group compete for tasks. Separate groups receive
+independent deliveries. Use a distinct topic pair for each application.
+
+For a one-shot demo, isolate each run on its own topics so that `run_once()`
+claims the task you just published.
 
 ```python
 import asyncio
+from uuid import uuid4
 
-from relayna.consumer import RetryPolicy
-from relayna.contracts import TaskEnvelope
-from relayna.spooltail import SpooltailTaskConsumer, SpooltailTaskContext, spooltail_task_event
 from relayna_spooltail import SpooltailClient
 
-TASK_TOPIC = "relayna.tasks"
-STATUS_TOPIC = "relayna.status"
+from relayna.contracts import TaskEnvelope
+from relayna.spooltail import (
+    SpooltailTaskConsumer,
+    SpooltailTaskContext,
+    spooltail_task_event,
+    wait_for_spooltail_task,
+)
 
 
 async def handle(task: TaskEnvelope, context: SpooltailTaskContext) -> None:
-    await context.publish_status(status="processing")
     result = {"doubled": task.payload["number"] * 2}
     await context.publish_status(status="completed", result=result)
 
 
 async def main() -> None:
-    async with SpooltailClient("127.0.0.1:7443", tls=False) as client:
+    task = TaskEnvelope(task_id=uuid4().hex, payload={"number": 21})
+    work = f"demo.tasks.{task.task_id}"
+    status = f"demo.status.{task.task_id}"
+    async with (
+        asyncio.timeout(15),
+        SpooltailClient("127.0.0.1:7443", tls=False) as client,
+    ):
         worker = SpooltailTaskConsumer(
-            client=client,
-            handler=handle,
-            task_topic=TASK_TOPIC,
-            status_topic=STATUS_TOPIC,
-            retry_policy=RetryPolicy(max_retries=2, delay_ms=1_000),
+            client=client, handler=handle, task_topic=work, status_topic=status
         )
-        event = spooltail_task_event(TaskEnvelope(task_id="example-1", payload={"number": 21}))
-        await client.publish(TASK_TOPIC, event)
-        await worker.run_once()  # Poll and process one available task.
-        record = await client.latest(STATUS_TOPIC, "example-1")
-        print(record.event if record else None)
+        await client.publish(work, spooltail_task_event(task))
+        if not await worker.run_once():
+            raise RuntimeError("No task was available")
+        event = await wait_for_spooltail_task(client, status, task.task_id)
+        print(event.status, event.result)
 
 
 asyncio.run(main())
 ```
+
+For retries, import `RetryPolicy` from `relayna.consumer` and pass
+`retry_policy=RetryPolicy(max_retries=2, delay_ms=1_000)` to a resident
+worker. A delayed retry requires a subsequent claim.
 
 In a worker service, await `worker.run_forever()` instead of `run_once()`. Call `worker.stop()` and await the loop before exiting the native client's context. Each loop handles one lease at a time. Run more workers in the same group for concurrency. In production, the publisher and worker can use independent connections. Create each native client on the asyncio loop that uses it.
 
@@ -336,20 +361,32 @@ The script uses dedicated topics per run and a process-local event to time the e
 
 ### Run the reference service
 
-From a Relayna checkout with the official Spooltail wheel installed and the loopback broker running, start `examples/spooltail_service.py` and submit a task. Its default handler echoes the JSON payload.
+With the broker running, use an SDK checkout whose `.venv` contains the native
+client. Start the reference service using `--no-sync` to keep that client
+installed. The default handler echoes the JSON payload.
 
 ```bash
-uv run --with uvicorn uvicorn --app-dir examples spooltail_service:app --host 127.0.0.1 --port 8000
+uv run --no-sync --with uvicorn uvicorn --app-dir examples \
+  spooltail_service:app --host 127.0.0.1 --port 8000
 ```
+
+In a second terminal, submit a new task and watch server-sent events
+until completion. HTTP 202 means the broker accepted the task. The latest
+status can return 404 before the worker publishes its first event. These
+commands give the stream 15 seconds to finish before reading the result.
 
 ```bash
-curl -fsS -H 'Content-Type: application/json' \
-  --data '{"task_id":"example-1","payload":{"number":21}}' http://127.0.0.1:8000/tasks
-curl -fsS http://127.0.0.1:8000/status/example-1
-curl -fsS http://127.0.0.1:8000/history/example-1
+base=http://127.0.0.1:8000
+task_id=$(python -c 'from uuid import uuid4; print(uuid4().hex)')
+curl -fsS --max-time 10 -H 'Content-Type: application/json' \
+  --data "{\"task_id\":\"$task_id\",\"payload\":{\"number\":21}}" \
+  "$base/tasks" &&
+curl -fsSN --max-time 15 "$base/events/$task_id" &&
+curl -fsS --max-time 10 "$base/status/$task_id" &&
+curl -fsS --max-time 10 "$base/history/$task_id"
 ```
 
-Register the same service URL in Gateway and Studio according to their existing policies. For Studio on the same machine, allow the specific loopback target with `RELAYNA_STUDIO_CAPABILITY_REFRESH_ALLOWED_NETWORKS=127.0.0.1/32`. Refresh the registered service's capabilities, then open `/tasks/<service-id>/example-1` in Studio. The task detail displays up to 200 retained broker events in order and the latest result. Use **Reload Timeline** to refresh from the service.
+Register the same service URL in Gateway and Studio according to their existing policies. For Studio on the same machine, allow the specific loopback target with `RELAYNA_STUDIO_CAPABILITY_REFRESH_ALLOWED_NETWORKS=127.0.0.1/32`. Refresh the registered service's capabilities, then open `/tasks/<service-id>/<task-id>` in Studio with the ID returned by the submission. The task detail displays up to 200 retained broker events in order and the latest result. Use **Reload Timeline** to refresh from the service.
 
 Configure `RELAYNA_STUDIO_DATABASE_URL` to retain observed task events in the existing PostgreSQL Studio event store. Studio projects events during a task-detail read and deduplicates them by service, task, and source event. To include Gateway usage, configure `RELAYNA_STUDIO_GATEWAY_URL`, a server-side operator token with `usage:read` in `RELAYNA_STUDIO_GATEWAY_USAGE_TOKEN`, and `RELAYNA_STUDIO_GATEWAY_SERVICE_MAP` as a JSON object mapping Studio service IDs to Gateway registrations. Include both the SDK and the Gateway hosts in `RELAYNA_STUDIO_CAPABILITY_REFRESH_ALLOWED_HOSTS`. Usage totals reflect retained observations, and the task detail labels broker counters as broker-wide.
 
@@ -362,7 +399,8 @@ RELAYNA_CELL_TASK_LAUNCHER=/absolute/path/to/cell-task \
 RELAYNA_CELL_IMAGE=relayna-cell/sdk-task:local \
 RELAYNA_CELL_SOCKET=/run/relayna-cell/api.sock \
 RELAYNA_CELL_TIMEOUT=60 \
-  uv run --with uvicorn uvicorn --app-dir examples spooltail_service:app --host 127.0.0.1 --port 8000
+  uv run --no-sync --with uvicorn uvicorn --app-dir examples \
+  spooltail_service:app --host 127.0.0.1 --port 8000
 ```
 
 The worker sends `task_id`, `attempt_id`, and the JSON payload to the launcher. The launcher runs the configured image, cleans up the Cell, and reports the JSON result and the Cell ID. The worker publishes the result and records `meta.cell.cell_id` and `meta.cell.execution_id` when available. The launcher receives an empty inherited environment. Client submissions select the payload only.
@@ -440,3 +478,7 @@ An expired journal cursor returns 410. A task ID filter reads the latest status
 directly. Replay requires the original work record and terminal failure to
 remain available. Invalid native work records that cannot become valid SDK
 tasks are quarantined by the broker and are outside the SDK recovery routes.
+
+## RabbitMQ and Redis
+
+Use `RelaynaRabbitClient` to publish and `TaskConsumer(rabbitmq=..., handler=...)` to consume. Configure `SharedTasksSharedStatusTopology` with the RabbitMQ URL and task and status exchanges and queues. Set the Redis URL when constructing the FastAPI runtime with `create_relayna_lifespan(topology=..., redis_url=...)`. See the [complete RabbitMQ and Redis example](getting-started.md).
