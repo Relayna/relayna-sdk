@@ -11,8 +11,6 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from importlib import import_module
-from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from statistics import median
 from types import ModuleType
@@ -31,10 +29,9 @@ from relayna.contracts import (
     normalize_contract_aliases,
 )
 
-try:
-    _orjson_module: ModuleType | None = import_module("orjson")
-except ImportError:  # pragma: no cover - exercised through injected absence
-    _orjson_module = None
+# Keep the historical comparison helpers injectable, but never import a
+# locally installed orjson while no patched release is available.
+_orjson_module: ModuleType | None = None
 
 Envelope = TaskEnvelope | BatchTaskEnvelope
 EnvelopeType = type[TaskEnvelope] | type[BatchTaskEnvelope]
@@ -60,7 +57,6 @@ DEFAULT_REPEATS = 5
 DEFAULT_PROFILES: tuple[Profile, ...] = ("ascii", "unicode-numeric")
 DEFAULT_OUTPUT = Path("reports/json-engine-evaluation.html")
 ORJSON_VERSION = "3.11.9"
-ORJSON_EXTRA = "benchmark"
 _FIXED_CREATED_AT = datetime(2025, 1, 1, 0, 0, tzinfo=UTC)
 _FIXED_UUID = UUID("12345678-1234-5678-1234-567812345678")
 _BATCH_TASK_COUNT = 2
@@ -214,9 +210,7 @@ def require_orjson(module: ModuleType | None = _orjson_module) -> ModuleType:
 
     if module is None:
         raise RuntimeError(
-            "orjson is required for the complete JSON engine evaluation. "
-            "Run with `uv run --extra benchmark python -m benchmarks run json-engine-evaluation`, "
-            "or pass --allow-missing-orjson for a partial report."
+            "orjson is disabled pending a patched release; use the supported partial matrix (--allow-missing-orjson)."
         )
     return module
 
@@ -1251,7 +1245,7 @@ def _render_wheel_rows() -> str:
     ]
     orjson_rows = [
         "<tr>"
-        "<td>orjson 3.11.9 (benchmark only)</td>"
+        "<td>orjson 3.11.9 (historical only)</td>"
         f"<td>{html.escape(python_version)}</td>"
         f"<td>{html.escape(platform_name)}</td>"
         "<td>Available</td>"
@@ -1284,7 +1278,7 @@ def render_html(
     optional_note = (
         "orjson was installed and measured."
         if include_orjson
-        else "orjson was not installed; this is an explicitly partial report."
+        else "orjson was excluded; this is an explicitly partial report."
     )
     return f"""<!doctype html>
 <html lang="en">
@@ -1404,10 +1398,10 @@ def render_html(
 
   <h2>Packaging and reproducibility</h2>
   <p>The chosen production codec uses Pydantic Core 2.41.5, already installed through
-  Relayna’s Pydantic dependency. It adds no package or native-wheel perimeter. orjson is
-  pinned only in Relayna’s optional <code>[benchmark]</code> extra as
-  <code>orjson=={ORJSON_VERSION}</code>; it is not in production
-  <code>[project].dependencies</code>. The canonical command is:</p>
+  Relayna’s Pydantic dependency. It adds no package or native-wheel perimeter.
+  <code>orjson=={ORJSON_VERSION}</code> is historical evidence only. It is removed from
+  the benchmark extra and not loaded by the CLI while no patched release is available.
+  The canonical command runs the supported matrix:</p>
   <p><code>uv run --extra benchmark python -m benchmarks run json-engine-evaluation</code></p>
   <p>Wheel filenames below were verified against the PyPI release metadata for
   <a href="https://pypi.org/project/pydantic-core/2.41.5/">Pydantic Core 2.41.5</a>
@@ -1434,9 +1428,8 @@ def render_html(
     <li>Continue existing alias normalization and Pydantic envelope validation after
     parsing, keeping malformed syntax in the parse stage and valid invalid envelopes in
     the validation stage.</li>
-    <li>Do not add orjson to production. Keep it benchmark-only because its extra
-    outbound gain does not justify its native dependency and narrower numeric/domain
-    behavior.</li>
+    <li>Do not add orjson to production. Reassess the optional benchmark comparison
+    only after a patched release is available.</li>
   </ol>
 
   <h2>Next benchmark</h2>
@@ -1534,29 +1527,14 @@ def add_cli_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--allow-missing-orjson",
         action="store_true",
-        help="Generate an explicitly partial report when the benchmark extra is unavailable.",
+        help="Accepted for compatibility; the default report already excludes orjson.",
     )
-
-
-def _package_version(package_name: str) -> str:
-    try:
-        return version(package_name)
-    except PackageNotFoundError:
-        return "not installed"
-
-
-def _prepare_run_all(args: argparse.Namespace) -> None:
-    """Allow the aggregate CLI to run the supported partial matrix without orjson."""
-
-    args.allow_missing_orjson = True
 
 
 def run_from_cli(args: argparse.Namespace) -> BenchmarkOutcome:
     """Run the JSON engine study from parsed shared-CLI arguments."""
 
-    include_orjson = available_orjson() is not None
-    if not include_orjson and not args.allow_missing_orjson:
-        require_orjson()
+    include_orjson = False
     iterations = dict(DEFAULT_ITERATIONS)
     iterations.update(dict(cast(list[tuple[int, int]], args.iterations)))
     profiles = cast(list[Profile], args.profile) or list(DEFAULT_PROFILES)
@@ -1568,12 +1546,10 @@ def run_from_cli(args: argparse.Namespace) -> BenchmarkOutcome:
     )
     findings = run_compatibility_checks(include_orjson=include_orjson)
     environment = collect_environment(
-        package_names=("relayna", "pydantic", "pydantic-core", "orjson"),
+        package_names=("relayna", "pydantic", "pydantic-core"),
         extra={
             "Benchmark profiles": ", ".join(profiles),
-            "orjson benchmark extra": f"{ORJSON_EXTRA} (orjson=={ORJSON_VERSION})",
-            "orjson availability": "installed" if include_orjson else "not installed; partial report",
-            "orjson resolved version": _package_version("orjson"),
+            "orjson availability": "excluded pending a patched release; partial report",
             "Network/services": "none; deterministic CPU-only benchmark",
             "Implemented production codec": "relayna._transport_json (pydantic-core)",
         },
@@ -1594,5 +1570,4 @@ BENCHMARK = BenchmarkDefinition(
     default_output=DEFAULT_OUTPUT,
     add_arguments=add_cli_arguments,
     run=run_from_cli,
-    prepare_run_all=_prepare_run_all,
 )

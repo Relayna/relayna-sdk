@@ -52,7 +52,6 @@ Repository = "https://github.com/Relayna/relayna-sdk"
 spooltail = ["websockets>=15"]
 benchmark = [
     "opentelemetry-sdk==1.45.2",
-    "orjson==3.11.9",
 ]
 dev = [
     "click>=8.3.3",

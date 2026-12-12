@@ -161,5 +161,5 @@ uv run --extra benchmark python -m benchmarks run json-engine-evaluation
 ```
 
 The generated report is
-`reports/json-engine-evaluation.html`. orjson remains in the optional
-benchmark-only dependency group and is not required by Relayna production.
+`reports/json-engine-evaluation.html`. The report excludes orjson pending a
+patched release. Relayna’s production codec and dependencies are unchanged.

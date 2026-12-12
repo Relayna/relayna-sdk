@@ -17,7 +17,7 @@ Run one benchmark with its canonical defaults:
     uv run python -m benchmarks run publish-preparation
     uv run python -m benchmarks run redis-storage-cpu
 
-Benchmarks that compare optional engines should install the benchmark extra:
+Run the JSON engine comparison:
 
     uv run --extra benchmark python -m benchmarks run json-engine-evaluation
 
@@ -303,7 +303,7 @@ hydrated files back to Git; `reports/` is intentionally ignored.
 `json-engine-evaluation` compares Relayna's complete deterministic CPU-side JSON
 paths, including the implemented private Pydantic Core production transport
 codec. It covers the released v1.4.29 stdlib reference, the new production path,
-direct model-aware Pydantic JSON, and orjson for:
+and direct model-aware Pydantic JSON for:
 
 - outbound model/mapping preparation, encoding, and AMQP-ready bytes;
 - canonical inbound parsing and validated envelope construction;
@@ -322,13 +322,9 @@ or:
 
     make benchmark BENCHMARK=json-engine-evaluation
 
-orjson is pinned in the optional `benchmark` extra. It is not a production
-runtime dependency. A contributor intentionally testing optional-engine
-handling can omit the extra and generate a clearly marked partial report:
-
-    uv run python -m benchmarks run json-engine-evaluation \
-      --allow-missing-orjson \
-      --output /tmp/json-engine-evaluation-partial.html
+orjson is temporarily excluded from this benchmark while upstream advisories
+have no patched release. It is not an SDK runtime dependency. The report labels
+the reduced matrix as partial; the older `--allow-missing-orjson` flag still works.
 
 For a quick development run, restrict the profile and iterations:
 
