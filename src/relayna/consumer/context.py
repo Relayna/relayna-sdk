@@ -26,6 +26,7 @@ from ..observability import (
 )
 from ..rabbitmq import RelaynaRabbitClient
 from ..topology import RelaynaTopology, SharedStatusWorkflowTopology
+from . import RetryPolicy
 
 
 class TaskHandler(Protocol):
@@ -52,19 +53,6 @@ class LifecycleStatusConfig:
     completed_status: str = "completed"
     failed_status: str = "failed"
     include_error_message: bool = True
-
-
-@dataclass(slots=True)
-class RetryPolicy:
-    max_retries: int = 3
-    delay_ms: int = 30000
-    retry_queue_suffix: str = ".retry"
-    dead_letter_queue_suffix: str = ".dlq"
-    retry_priority_step: int | None = None
-
-    def __post_init__(self) -> None:
-        if self.retry_priority_step is not None and self.retry_priority_step < 0:
-            raise ValueError("retry_priority_step must be greater than or equal to 0")
 
 
 @dataclass(slots=True)
