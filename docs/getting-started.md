@@ -1,7 +1,9 @@
 # Getting Started
 
-This guide is the primary integration document for teams embedding the
-`relayna` SDK into an application service. It focuses on three things:
+Start with [installation](#install) to run one task on RabbitMQ with Redis.
+For the optional native broker, see [Spooltail](spooltail.md).
+
+This guide covers:
 
 - wiring RabbitMQ, Redis, and FastAPI correctly
 - exposing the route surface Studio expects to federate
@@ -40,25 +42,20 @@ You need:
 
 ## Install
 
-GitHub Releases are the canonical source for SDK artifacts.
-
-Install the wheel:
-
-```bash
-pip install https://github.com/sarattha/relayna/releases/download/v1.12.0/relayna-1.12.0-py3-none-any.whl
-```
-
-Or install the source distribution:
+[Install a verified SDK release](releases.md#install-a-release) into your
+Python environment. From a checkout with RabbitMQ and Redis already running,
+try the standalone example before wiring your own service.
 
 ```bash
-pip install https://github.com/sarattha/relayna/releases/download/v1.12.0/relayna-1.12.0.tar.gz
+python examples/quickstart_rabbitmq.py
 ```
 
-For local development in this repository:
-
-```bash
-uv sync --extra dev
-```
+The example gives each task a new ID, doubles 21, and reads the result from
+Redis. Look for `"status": "completed"` and `"result": {"doubled": 42}`.
+It uses local RabbitMQ and Redis by default. Set `RABBITMQ_URL` and `REDIS_URL`
+for other endpoints. If it times out after 15 seconds, check that both
+services are ready and reachable. The demo queues expire after a minute of
+inactivity. Use stable queue names for a deployed service.
 
 ## Topology Overview
 
@@ -190,6 +187,10 @@ arguments for worker-owned queues:
 
 Priority queue max values must be between `1` and `255`.
 
+Check that your queue type and RabbitMQ version support each optional argument.
+RabbitMQ 4.4.1 rejects `x-consumer-timeout` on classic queues. Omit
+`task_consumer_timeout_ms` and `aggregation_consumer_timeout_ms` on those queues.
+
 Status queues keep their existing dedicated stream and expiry settings, but all
 topologies also expose explicit mapping escape hatches for broker-specific queue
 arguments:
@@ -270,7 +271,6 @@ topology = SharedTasksSharedStatusTopology(
     tasks_routing_key="task.request",
     status_exchange="status.exchange",
     status_queue="status.queue",
-    task_consumer_timeout_ms=600000,
     task_queue_kwargs={"x-overflow": "reject-publish"},
 )
 ```
@@ -324,6 +324,8 @@ The example below shows the most common shape for a service:
 - one worker consumer
 
 ```python
+from uuid import uuid4
+
 from fastapi import FastAPI
 from redis.asyncio import Redis
 
@@ -344,7 +346,8 @@ from relayna.api import (
     get_relayna_runtime,
     merge_capability_route_ids,
 )
-from relayna.consumer import RetryPolicy, TaskConsumer
+from relayna.consumer import RetryPolicy, TaskConsumer, TaskContext
+from relayna.contracts import TaskEnvelope
 from relayna.dlq import DLQService, RabbitMQManagementDLQInspector
 from relayna.observability import RedisObservationStore, make_redis_observation_sink
 from relayna.rabbitmq import RelaynaRabbitClient
@@ -362,7 +365,6 @@ topology = SharedTasksSharedStatusTopology(
     tasks_routing_key="orders.task.request",
     status_exchange="orders.status.exchange",
     status_queue="orders.status.queue",
-    task_consumer_timeout_ms=600000,
 )
 
 publisher = RelaynaRabbitClient(topology=topology)
@@ -374,9 +376,10 @@ worker_observation_store = RedisObservationStore(
 )
 
 
-async def handle_task(message: dict) -> None:
+async def handle_task(task: TaskEnvelope, context: TaskContext) -> None:
     # Replace this with real application logic.
-    print(f"processing {message['task_id']}")
+    print(f"processing {task.task_id}")
+    await context.publish_status(status="completed", result={"order_id": task.payload["order_id"]})
 
 
 consumer = TaskConsumer(
@@ -450,16 +453,18 @@ app.include_router(create_execution_router(execution_graph_service=runtime.execu
 app.include_router(create_worker_health_router(heartbeat_provider=lambda: []))
 
 
-async def publish_example() -> None:
+async def publish_example() -> str:
+    task_id = uuid4().hex
     await publisher.initialize()
     try:
         await publisher.publish_task(
             {
-                "task_id": "task-123",
+                "task_id": task_id,
                 "task_type": "order.capture",
                 "payload": {"order_id": "ord-123"},
             }
         )
+        return task_id
     finally:
         await publisher.close()
 ```
@@ -486,7 +491,8 @@ import asyncio
 
 from redis.asyncio import Redis
 
-from relayna.consumer import RetryPolicy, TaskConsumer
+from relayna.consumer import RetryPolicy, TaskConsumer, TaskContext
+from relayna.contracts import TaskEnvelope
 from relayna.observability import RedisObservationStore, make_redis_observation_sink
 from relayna.rabbitmq import RelaynaRabbitClient
 from relayna.topology import SharedTasksSharedStatusTopology
@@ -501,8 +507,9 @@ topology = SharedTasksSharedStatusTopology(
 )
 
 
-async def handle_task(message: dict) -> None:
-    print(message)
+async def handle_task(task: TaskEnvelope, context: TaskContext) -> None:
+    print(f"processing {task.task_id}")
+    await context.publish_status(status="completed", result={"order_id": task.payload["order_id"]})
 
 
 async def main() -> None:
@@ -2499,7 +2506,8 @@ your operating model:
 
 ## Verification Checklist
 
-After wiring your service, verify the route surface directly.
+After wiring your service, replace `task-123` with the ID returned by
+`publish_example()` and verify the routes directly.
 
 ### Status and capabilities
 

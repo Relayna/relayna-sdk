@@ -28,28 +28,45 @@ It provides:
 
 ## Requirements
 
-- Python `>=3.13`
-- RabbitMQ
-- Redis
+- Python 3.13 or later
+- RabbitMQ with Redis (default) or [Spooltail](docs/spooltail.md)
 
 ## Install
 
-Install the SDK from its standalone source checkout. Published wheels from the initial combined release are available in the [original release archive](https://github.com/sarattha/relayna/releases).
-
-```bash
-pip install 'relayna @ git+https://github.com/Relayna/relayna-sdk.git'
-```
-
-For local development run `uv sync --locked --extra dev`.
+[Install a verified SDK release](docs/releases.md#install-a-release) in your
+Python environment. For local development in this checkout, run
+`uv sync --locked --extra dev` and activate the resulting `.venv`.
 
 ## Quickstart
 
-RabbitMQ and Redis are the default SDK backend. For single-task workers and status backed by Spooltail, see the [Spooltail setup guide](docs/spooltail.md).
+From a checkout with RabbitMQ and Redis running locally, run
+[the RabbitMQ example](examples/quickstart_rabbitmq.py).
+
+```bash
+python examples/quickstart_rabbitmq.py
+```
+
+For Spooltail, [install the native client and start the broker](docs/spooltail.md#install-and-start-spooltail)
+before running [the Spooltail example](examples/quickstart_spooltail.py).
+
+```bash
+python examples/quickstart_spooltail.py
+```
+
+Both scripts submit a new task each time and wait up to 15 seconds. Expect
+`"status": "completed"` and `"result": {"doubled": 42}` alongside the task ID.
+
+### Expose RabbitMQ status through FastAPI
 
 ```python
 from fastapi import FastAPI
 
-from relayna.api import create_metrics_router, create_relayna_lifespan, create_status_router, get_relayna_runtime
+from relayna.api import (
+    create_metrics_router,
+    create_relayna_lifespan,
+    create_status_router,
+    get_relayna_runtime,
+)
 from relayna.topology import SharedTasksSharedStatusTopology
 
 topology = SharedTasksSharedStatusTopology(
@@ -59,7 +76,6 @@ topology = SharedTasksSharedStatusTopology(
     tasks_routing_key="task.request",
     status_exchange="status.exchange",
     status_queue="status.queue",
-    task_consumer_timeout_ms=600000,
 )
 
 app = FastAPI(
@@ -771,6 +787,10 @@ arguments for worker-owned queues:
 
 Priority queue max values must be between `1` and `255`.
 
+Check that your queue type and RabbitMQ version support each optional argument.
+RabbitMQ 4.4.1 rejects `x-consumer-timeout` on classic queues. Omit
+`task_consumer_timeout_ms` and `aggregation_consumer_timeout_ms` on those queues.
+
 For broker-specific queue arguments that Relayna does not model directly, use
 the explicit mapping escape hatches such as `task_queue_kwargs`,
 `task_queue_arguments_overrides`, `aggregation_queue_kwargs`, and
@@ -847,7 +867,6 @@ topology = SharedTasksSharedStatusTopology(
     tasks_routing_key="task.request",
     status_exchange="status.exchange",
     status_queue="status.queue",
-    task_consumer_timeout_ms=600000,
     task_queue_kwargs={"x-overflow": "reject-publish"},
 )
 ```
