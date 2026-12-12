@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -157,16 +158,16 @@ class SharedTasksSharedStatusTopology:
         del shards
         raise RuntimeError("Topology does not define shard-aware aggregation queues")
 
-    def task_routing_key(self, task: BaseModel | dict[str, Any]) -> str:
+    def task_routing_key(self, task: BaseModel | Mapping[str, Any]) -> str:
         return self._routing().task_routing_key(task)
 
-    def status_routing_key(self, event: BaseModel | dict[str, Any]) -> str:
+    def status_routing_key(self, event: BaseModel | Mapping[str, Any]) -> str:
         return self._routing().status_routing_key(event)
 
-    def aggregation_status_routing_key(self, event: BaseModel | dict[str, Any]) -> str:
+    def aggregation_status_routing_key(self, event: BaseModel | Mapping[str, Any]) -> str:
         raise RuntimeError("Topology does not define shard-aware aggregation queues")
 
-    def aggregation_shard(self, event: BaseModel | dict[str, Any]) -> int:
+    def aggregation_shard(self, event: BaseModel | Mapping[str, Any]) -> int:
         raise RuntimeError("Topology does not define shard-aware aggregation queues")
 
     async def declare_exchanges(

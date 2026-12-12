@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -58,10 +59,10 @@ class SharedTasksSharedStatusShardedAggregationTopology(SharedTasksSharedStatusT
         prefix = self._aggregation_routing().routing_prefix
         return tuple(f"{prefix}.{shard}" for shard in normalized_shards)
 
-    def aggregation_status_routing_key(self, event: BaseModel | dict[str, Any]) -> str:
+    def aggregation_status_routing_key(self, event: BaseModel | Mapping[str, Any]) -> str:
         return self._aggregation_routing().status_routing_key(event)
 
-    def aggregation_shard(self, event: BaseModel | dict[str, Any]) -> int:
+    def aggregation_shard(self, event: BaseModel | Mapping[str, Any]) -> int:
         return self._aggregation_routing().shard_for_event(event)
 
     async def declare_queues(
@@ -163,10 +164,10 @@ class RoutedTasksSharedStatusShardedAggregationTopology(RoutedTasksSharedStatusT
         prefix = self._aggregation_routing().routing_prefix
         return tuple(f"{prefix}.{shard}" for shard in normalized_shards)
 
-    def aggregation_status_routing_key(self, event: BaseModel | dict[str, Any]) -> str:
+    def aggregation_status_routing_key(self, event: BaseModel | Mapping[str, Any]) -> str:
         return self._aggregation_routing().status_routing_key(event)
 
-    def aggregation_shard(self, event: BaseModel | dict[str, Any]) -> int:
+    def aggregation_shard(self, event: BaseModel | Mapping[str, Any]) -> int:
         return self._aggregation_routing().shard_for_event(event)
 
     async def declare_queues(

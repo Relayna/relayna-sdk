@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from types import MappingProxyType
 from typing import Any
 
 import pytest
@@ -267,6 +268,10 @@ async def test_shared_task_topology_all_methods_and_declarations() -> None:
         status_queue="status.queue",
         task_types=(" type.a ", "", "type.a", "type.b"),
     )
+    event = MappingProxyType({"task_id": "task", "task_type": "type.a"})
+    assert topology.task_routing_key(event) == "task.request"
+    assert topology.status_routing_key(event) == "task"
+    assert routed.task_routing_key(event) == "type.a"
     assert routed.task_binding_keys() == ("type.a", "type.b")
     assert routed.task_routing_key({"task_id": "task", "task_type": "type.b"}) == "type.b"
     with pytest.raises(RuntimeError, match="single workflow"):
@@ -316,6 +321,8 @@ async def test_sharded_topologies_all_paths(topology: Any) -> None:
     event = {"task_id": "child", "meta": {"parent_task_id": "parent"}}
     shard = topology.aggregation_shard(event)
     assert topology.aggregation_status_routing_key(event) == f"agg.{shard}"
+    assert topology.aggregation_shard(MappingProxyType(event)) == shard
+    assert topology.aggregation_status_routing_key(MappingProxyType(event)) == f"agg.{shard}"
     with pytest.raises(ValueError, match="At least one"):
         topology.aggregation_queue_name([])
     with pytest.raises(ValueError, match="outside"):
