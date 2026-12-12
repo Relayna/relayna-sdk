@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import tomllib
 from importlib.metadata import requires
 from pathlib import Path
 from zipfile import ZipFile
@@ -29,6 +30,49 @@ def test_sdk_release_metadata_is_semver() -> None:
 
     assert result.returncode == 0, result.stderr
     assert result.stdout.startswith("release metadata ok: sdk-v")
+
+
+def test_current_release_has_notes_and_matching_preview(tmp_path: Path) -> None:
+    project = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text())["project"]
+    tag = f"sdk-v{project['version']}"
+    notes = tmp_path / "notes.md"
+    result = run_validator(tag, "--notes-out", str(notes))
+    assert result.returncode == 0, result.stderr
+    assert notes.read_text().strip()
+    guide = (REPO_ROOT / "docs/development.md").read_text()
+    assert f"gh workflow run release.yml -f release_tag={tag}" in guide.splitlines()
+
+
+def test_install_guide_uses_one_published_tag_and_checks_both_packages(tmp_path: Path) -> None:
+    guide = (REPO_ROOT / "docs/releases.md").read_text()
+    snippet = guide.split("```sh\n", 1)[1].split("\n```", 1)[0]
+    # Use a synthetic release to catch hardcoded wheel names and premature installation.
+    stubs = """
+gh() {
+  case "$1 $2" in
+    'release view') echo sdk-v2.4.0 ;;
+    'release download') test "$3" = sdk-v2.4.0 ;;
+    *) return 1 ;;
+  esac
+}
+shasum() { test "$*" = '-a 256 -c SHA256SUMS' && test "$VALID" = yes; }
+python() { echo "$*" > install-args; }
+"""
+    for valid in ("no", "yes"):
+        result = subprocess.run(
+            ["sh", "-c", stubs + snippet],
+            cwd=tmp_path,
+            env={**os.environ, "VALID": valid},
+            capture_output=True,
+            text=True,
+        )
+        installed = tmp_path / "install-args"
+        if valid == "no":
+            assert result.returncode != 0
+            assert not installed.exists()
+        else:
+            assert result.returncode == 0, result.stderr
+            assert installed.read_text().strip() == "-m pip install ./relayna-2.4.0-py3-none-any.whl"
 
 
 def test_release_metadata_rejects_mismatched_tag() -> None:

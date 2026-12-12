@@ -71,6 +71,26 @@ This produces:
 - `dist/relayna-<version>.tar.gz`
 - `dist/relayna-<version>-py3-none-any.whl`
 
+## Preview and publish a release
+
+A pushed `sdk-vX.Y.Z` tag publishes the `relayna` wheel and source
+distribution to GitHub Releases. The workflow tests the locked SDK, checks
+both packages, and installs the built wheel in a clean environment. The release
+includes package checksums, an SPDX SBOM, and GitHub build provenance.
+
+Set the version in `pyproject.toml`, refresh `uv.lock`, and add a
+`## SDK X.Y.Z - YYYY-MM-DD` section in `CHANGELOG.md`.
+After merging the release changes, preview that revision on the default branch.
+
+```sh
+gh workflow run release.yml -f release_tag=sdk-v1.17.0
+```
+
+The preview produces a downloadable workflow artifact. To publish the
+verified revision, push its matching `sdk-vX.Y.Z` tag.
+
+See [Install a release](releases.md#install-a-release) for package verification.
+
 ## Serve the docs locally
 
 ```bash
