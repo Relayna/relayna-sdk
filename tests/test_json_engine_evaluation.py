@@ -10,6 +10,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from benchmarks.cli import main as benchmark_main  # noqa: E402
 from benchmarks.json_engine_evaluation import (  # noqa: E402
     DEFAULT_PROFILES,
     TARGET_SIZES,
@@ -248,7 +249,7 @@ def test_orjson_compatibility_findings_capture_numeric_domain() -> None:
 
 
 def test_optional_orjson_handling_is_explicit_and_partial_matrix_remains_usable() -> None:
-    with pytest.raises(RuntimeError, match="--extra benchmark"):
+    with pytest.raises(RuntimeError, match="disabled pending a patched release"):
         require_orjson(None)
 
     partial_matrix = build_matrix(
@@ -305,7 +306,7 @@ def test_html_report_contains_decision_compatibility_packaging_and_next_benchmar
     assert "P25–P75 µs/op" in rendered
     assert "Operations/s" in rendered
     assert "MiB/s" in rendered
-    assert "orjson==3.11.9" in rendered
+    assert "orjson==3.11.9</code> is historical evidence only" in rendered
     assert "explicitly partial report" in rendered
     assert "Pydantic Core 2.41.5 (production)" in rendered
     assert "pydantic_core-2.41.5-cp314-cp314-manylinux_2_17_aarch64" in rendered
@@ -315,3 +316,22 @@ def test_html_report_contains_decision_compatibility_packaging_and_next_benchmar
     assert "Canonical hash/dedup or persisted byte inputs" in rendered
     assert "2026-07-29T12:00:00Z" in rendered
     assert "<script" not in rendered
+
+
+def test_default_cli_runs_without_orjson(tmp_path: Path) -> None:
+    report = tmp_path / "json-engine.html"
+    args = [
+        "run",
+        "json-engine-evaluation",
+        "--profile",
+        "ascii",
+        "--repeats",
+        "1",
+        "--output",
+        str(report),
+    ]
+    for label in TARGET_SIZES:
+        args.extend(("--iterations", f"{label}=1"))
+
+    assert benchmark_main(args) == 0
+    assert "orjson was excluded; this is an explicitly partial report." in report.read_text(encoding="utf-8")
