@@ -2,6 +2,10 @@
 
 Relayna uses RabbitMQ and Redis by default. The optional Spooltail backend provides single-task submission, workers, and per-task status and results through Spooltail's native Python gRPC client.
 
+For a complete local run, start with the [Spooltail quickstart](quickstart-spooltail.md).
+This guide uses SDK 1.17.0 with client and broker 0.0.8. Check the
+[capability differences](#capability-differences) before switching a service.
+
 ## Install and start Spooltail
 
 [Install the SDK](releases.md#install-a-release) in your application environment.
@@ -16,7 +20,7 @@ relayna-install-spooltail
 
 The command downloads the official `relayna-spooltail` 0.0.8 wheel, verifies its SHA-256 digest, and installs it into the Python environment that runs the command. For automated deployment, run it after your environment sync and supply `GH_TOKEN` with read access to the Spooltail repository's contents. [Spooltail SDK release](https://github.com/Relayna/relayna-spooltail/releases/tag/v0.0.8)
 
-Enable the broker's gRPC listener. The snippet below assumes the broker has been built with `cargo build --release --locked` from the Spooltail `v0.0.8` tag and runs on the same host as your application.
+Enable the broker's gRPC listener. The snippet below assumes the broker has been built with `cargo build --release --locked` from the Spooltail `v0.0.8` tag and runs on the same host as your application. Run it from that Spooltail checkout root with a fresh, disposable `./data` directory. Stop the foreground broker with Ctrl+C when done.
 
 ```bash
 SPOOLTAIL_DATA=./data \
@@ -392,7 +396,7 @@ Configure `RELAYNA_STUDIO_DATABASE_URL` to retain observed task events in the ex
 
 ### Run the reference handler in Cell
 
-On a host with Cell's OCI runtime and its operator socket available, build the Cell project's `cell-task` launcher and its fixed-policy reference OCI image. Supply the trusted binary, image, socket, and workload timeout through deployment settings when starting the same reference service. [Cell launcher and image setup](https://github.com/sarattha/relayna-cell/blob/c36918cd2e710a30baea674266cc9b796a8426cd/examples/relayna-sdk-task/README.md)
+On a host with Cell's OCI runtime and its operator socket available, build the Cell project's `cell-task` launcher and its fixed-policy reference OCI image. Supply the trusted binary, image, socket, and workload timeout through deployment settings when starting the same reference service. [Cell launcher and image setup](https://github.com/Relayna/relayna-cell/blob/c36918cd2e710a30baea674266cc9b796a8426cd/examples/relayna-sdk-task/README.md)
 
 ```bash
 RELAYNA_CELL_TASK_LAUNCHER=/absolute/path/to/cell-task \

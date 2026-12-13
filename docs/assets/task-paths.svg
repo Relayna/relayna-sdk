@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="840" height="282" viewBox="0 0 840 282" role="img" aria-labelledby="title description">
+  <title id="title">Where a task result goes</title>
+  <desc id="description">RabbitMQ delivers the task to a Python worker. StatusHub consumes its RabbitMQ status and writes to Redis. Spooltail leases a task to the worker and commits the result to a status topic when the worker settles the lease.</desc>
+  <defs>
+    <marker id="tip" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto">
+      <path d="M0 0 7 3.5 0 7Z" fill="#78546d"/>
+    </marker>
+    <path id="link" d="M0 0h42" stroke="#78546d" stroke-width="2" marker-end="url(#tip)"/>
+    <rect id="box" width="226" height="74" rx="10"/>
+  </defs>
+  <rect width="840" height="282" rx="16" fill="#f8f3ec"/>
+  <g font-family="system-ui, sans-serif" fill="#33263a" font-size="20">
+    <g font-weight="650">
+      <text x="24" y="34">RabbitMQ + Redis</text>
+      <text x="24" y="167">Spooltail</text>
+    </g>
+    <path d="M24 140h792" stroke="#d6c5d0"/>
+    <g fill="#ebe1ec">
+      <use href="#box" x="24" y="48"/>
+      <use href="#box" x="24" y="181"/>
+    </g>
+    <g fill="#653d60">
+      <use href="#box" x="307" y="48"/>
+      <use href="#box" x="307" y="181"/>
+    </g>
+    <g fill="#f5dcc7">
+      <use href="#box" x="590" y="48"/>
+      <use href="#box" x="590" y="181"/>
+    </g>
+    <use href="#link" x="257" y="85"/>
+    <use href="#link" x="540" y="85"/>
+    <use href="#link" x="257" y="218"/>
+    <use href="#link" x="540" y="218"/>
+    <g text-anchor="middle" font-weight="650">
+      <text x="137" y="81">RabbitMQ</text>
+      <text x="137" y="214">Spooltail</text>
+      <text x="420" y="81" fill="#fffcf8">Python worker</text>
+      <text x="420" y="214" fill="#fffcf8">Python worker</text>
+      <text x="703" y="81">StatusHub</text>
+      <text x="703" y="214">Spooltail</text>
+    </g>
+    <g text-anchor="middle" font-size="17">
+      <text x="137" y="105">Delivers a task</text>
+      <text x="137" y="238">Grants a lease</text>
+      <text x="420" y="105" fill="#fffcf8">Publishes status</text>
+      <text x="420" y="238" fill="#fffcf8">Settles with a result</text>
+      <text x="703" y="105">Writes to Redis</text>
+      <text x="703" y="238">Stores the result</text>
+    </g>
+  </g>
+</svg>
