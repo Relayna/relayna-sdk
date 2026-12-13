@@ -1,4 +1,5 @@
 site_name: Relayna SDK
+site_url: https://relayna.github.io/relayna-sdk/
 site_description: Run Python workers, publish tasks and verify results with RabbitMQ and Redis or Spooltail.
 repo_url: https://github.com/Relayna/relayna-sdk
 repo_name: Relayna/relayna-sdk

@@ -9,7 +9,7 @@ Publish a task from Python, run an async handler and read the result by
 task ID. Relayna can also serve progress, history and live events through
 FastAPI. The worker and API can run in separate processes.
 
-[Run your first task](#quickstart) · [Install a release](docs/releases.md) · [Documentation](docs/index.md) · [Changelog](CHANGELOG.md)
+[Run your first task](#quickstart) · [Documentation site](https://relayna.github.io/relayna-sdk/) · [Install a release](docs/releases.md) · [Guide index](docs/index.md) · [Changelog](CHANGELOG.md)
 
 ## Choose a backend
 
