@@ -1,16 +1,16 @@
-# Getting Started
+# Build a RabbitMQ service with FastAPI
 
-Start with [installation](#install) to run one task on RabbitMQ with Redis.
-For the optional native broker, see [Spooltail](spooltail.md).
+Run the [RabbitMQ and Redis quickstart](quickstart-rabbitmq.md) first.
+Then follow the [orders example](#end-to-end-service-example) to verify a
+worker and HTTP status together. For the other backend, use the
+[Spooltail integration guide](spooltail.md).
 
-This guide covers:
-
-- wiring RabbitMQ, Redis, and FastAPI correctly
-- exposing the route surface Studio expects to federate
-- avoiding configuration drift across environments
-
-If you are deploying the centralized Relayna Studio control plane itself, see
-[Studio Backend](https://github.com/Relayna/relayna-studio/blob/main/docs/studio-backend.md) and [Studio Frontend](https://github.com/Relayna/relayna-studio/blob/main/docs/studio-frontend.md).
+| To change | Start with |
+| --- | --- |
+| How work reaches a handler | [Queue layout](#choose-a-topology), [worker setup](#worker-setup), [queue arguments](#queue-argument-configuration) |
+| What producers send | [Aliases](#contract-aliases), [batch publishing](#batch-publishing), [multi-stage workflows](#constructing-the-topology) |
+| What clients see | [Routes](#fastapi-route-surface), [execution graphs](#execution-graph-api), [Studio compatibility](#studio-compatibility) |
+| What happens on failure | [Retry headers](#retry-and-dlq-headers), [dead-letter queues](#dlq-monitoring-router), [failed tasks](#failed-task-snapshots) |
 
 ## What Belongs To The SDK vs Studio
 
@@ -42,20 +42,11 @@ You need:
 
 ## Install
 
-[Install a verified SDK release](releases.md#install-a-release) into your
-Python environment. From a checkout with RabbitMQ and Redis already running,
-try the standalone example before wiring your own service.
-
-```bash
-python examples/quickstart_rabbitmq.py
-```
-
-The example gives each task a new ID, doubles 21, and reads the result from
-Redis. Look for `"status": "completed"` and `"result": {"doubled": 42}`.
-It uses local RabbitMQ and Redis by default. Set `RABBITMQ_URL` and `REDIS_URL`
-for other endpoints. If it times out after 15 seconds, check that both
-services are ready and reachable. The demo queues expire after a minute of
-inactivity. Use stable queue names for a deployed service.
+For an application, [install the verified SDK wheel](releases.md#install-a-release).
+For a local test, follow the [RabbitMQ quickstart](quickstart-rabbitmq.md).
+Keep the same shell and disposable containers for the
+[orders check](#end-to-end-service-example). The demo queues expire after
+one minute of inactivity. Use stable names for your service.
 
 ## Topology Overview
 
@@ -79,7 +70,7 @@ API.
 
 ## Package Map
 
-The v2 API is organized by responsibility. In practice:
+The SDK is organized by responsibility. In practice:
 
 - import topology classes and graph helpers from `relayna.topology`
 - import task, status, and workflow envelopes from `relayna.contracts`
@@ -315,7 +306,25 @@ through more than one source for the same queue family.
 
 ## End-To-End Service Example
 
-The example below shows the most common shape for a service:
+To exercise the code below without an HTTP server, keep the disposable
+[RabbitMQ and Redis](quickstart-rabbitmq.md) containers running. From the
+SDK checkout root in the same shell, check that `RABBITMQ_URL` and `REDIS_URL`
+still target those containers. Stop if the endpoints are shared. This test
+declares and consumes the `orders` queues.
+
+```bash
+uv sync --locked --extra dev
+RELAYNA_TEST_QUICKSTARTS=1 .venv/bin/python -I -m pytest -q tests/test_quickstarts_live.py -k service_delivers
+```
+
+Expect **1 passed**. The test runs this snippet, starts the FastAPI lifespan
+and worker, then calls `publish_example()`. It requires one delivery, one
+acknowledgment, no scheduled retry and a completed `GET /status/{task_id}`
+response containing `{"order_id": "ord-123"}`. HTTP runs in process.
+For a timeout, check that no other worker consumes these queues and that the
+status hub can write to Redis. Follow the quickstart cleanup when finished.
+
+The example brings these components together.
 
 - one topology
 - one FastAPI app
@@ -494,6 +503,7 @@ Minimal worker shape:
 
 ```python
 import asyncio
+import os
 
 from redis.asyncio import Redis
 
@@ -504,7 +514,7 @@ from relayna.rabbitmq import RelaynaRabbitClient
 from relayna.topology import SharedTasksSharedStatusTopology
 
 topology = SharedTasksSharedStatusTopology(
-    rabbitmq_url="amqp://guest:guest@localhost:5672/",
+    rabbitmq_url=os.getenv("RABBITMQ_URL", "amqp://guest:guest@127.0.0.1:5672/"),
     tasks_exchange="orders.tasks.exchange",
     tasks_queue="orders.tasks.queue",
     tasks_routing_key="orders.task.request",
@@ -522,7 +532,7 @@ async def main() -> None:
     rabbit = RelaynaRabbitClient(topology=topology)
     await rabbit.initialize()
     observation_store = RedisObservationStore(
-        Redis.from_url("redis://localhost:6379/0"),
+        Redis.from_url(os.getenv("REDIS_URL", "redis://127.0.0.1:6379/0")),
         prefix="orders-observations",
         ttl_seconds=86400,
     )
@@ -901,6 +911,12 @@ app.include_router(
     )
 )
 ```
+
+With this configuration, use `GET /events/{attempt_id}`,
+`GET /status/{attempt_id}` and `GET /history?attempt_id=...`. Handlers
+still receive `TaskEnvelope.task_id`. If you set `http_aliases` separately,
+route and query parameter names follow that mapping. JSON and SSE bodies
+use `field_aliases`. Nested keys in `payload`, `meta` and `result` stay unchanged.
 
 ## Example: routed tasks + shared status
 
@@ -1372,6 +1388,30 @@ candidate queue names together with queue names already present in the DLQ
 index. Broker-only queues appear with `indexed_count=0` and
 `last_indexed_at=null`.
 
+### Failed task snapshots
+
+| Action | Route |
+| --- | --- |
+| List or inspect | `GET /failed-tasks`, `GET /failed-tasks/{failure_id}` |
+| Record investigation state | `POST /failed-tasks/{failure_id}/mark-investigated` or `POST /failed-tasks/{failure_id}/mark-uninvestigated` |
+| Retry | `POST /failed-tasks/{failure_id}/retry` |
+| Delete the snapshot | `DELETE /failed-tasks/{failure_id}` |
+
+`GET /failed-tasks` lists terminal failed-task snapshots derived from indexed
+DLQ records. The route supports queue, DLQ, task, worker, error, status,
+investigation-state, time-window, cursor, and limit filters. Detail responses
+include the failed payload preview, raw body metadata, traceback/error text,
+recent logs, retry metadata, and task references when available.
+
+The mutation routes let operators mark a snapshot investigated, return it to
+unreviewed, retry it through the configured DLQ replay path, or delete the
+snapshot after retention or triage. Advertise `FAILED_TASK_CAPABILITY_ROUTE_IDS`
+from the capability document so Studio can federate and render these controls.
+
+Restrict these routes to authorized operators. Before retrying, confirm that
+the handler can safely repeat any external writes. Deleting a snapshot removes
+investigation evidence.
+
 ### Live broker DLQ message inspection
 
 If you also want to inspect live dead-letter message payloads through the
@@ -1446,7 +1486,7 @@ Important behavior:
 - the route only searches the queue names listed in
   `broker_dlq_queue_names=...`
 - the capability document should include `BROKER_DLQ_CAPABILITY_ROUTE_IDS` so
-  Studio knows that broker-mode inspection is available
+  Studio can discover `broker.dlq.messages`
 - the response shape is different from indexed `/dlq/messages`; broker reads
   return best-effort fields like `message_key`, `headers`, `body`, and
   `raw_body_b64`
@@ -2281,8 +2321,9 @@ For the sharded aggregation topology:
 
 ## Real-environment smoke commands
 
-If RabbitMQ is running at `localhost:5672` and Redis at `localhost:6379`, these
-scripts exercise both topology families against the real stack:
+Run these scripts from the SDK root only with disposable RabbitMQ at
+`localhost:5672` and Redis at `localhost:6379`. These scripts use the
+default ports directly, even when the quickstart variables are set.
 
 ```bash
 PYTHONPATH=src ./.venv/bin/python scripts/real_fastapi_status_smoke.py
@@ -2415,6 +2456,8 @@ Relayna propagates W3C `traceparent` and `tracestate` through RabbitMQ headers,
 but it does not install an OpenTelemetry SDK or exporter. Add
 `opentelemetry-sdk` and an OTLP exporter to your service image when you want
 spans to appear in Tempo.
+
+See [Studio telemetry](studio-telemetry.md) for full registration examples.
 
 ### Metadata that should stay stable
 

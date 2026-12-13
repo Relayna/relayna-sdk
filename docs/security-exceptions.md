@@ -13,20 +13,19 @@ or a dependency-audit exception file here with:
 - tracking link
 - expiration date
 
-## Active Exceptions
+## Historical Studio exception
+
+This exception has expired. Consult
+[Studio](https://github.com/Relayna/relayna-studio) for current frontend policy.
 
 ### GHSA-qwww-vcr4-c8h2
 
 - Owner: Relayna maintainers
 - Affected component: Studio frontend `react-router` and `react-router-dom`
-- Reason: The advisory affects only unstable React Server Components APIs.
-  Relayna Studio is a client-only `BrowserRouter` application and does not use
-  RSC APIs. `react-router-dom` has no compatible release using the patched
-  `react-router` 8.3.0; that release also requires Node 22.22 or newer and
-  newer React peer versions. The exception remains narrow: every other high or
-  critical npm finding fails CI.
-- Tracking link: https://github.com/sarattha/relayna/pull/111
+- Reason: At the time of the exception, the client-only Studio application
+  used `BrowserRouter` and did not use the affected React Server Components
+  APIs. The patched `react-router` 8.3.0 required newer Node and React
+  versions and had no matching `react-router-dom` release.
+- [Original tracking PR](https://github.com/Relayna/relayna/pull/111)
 - Expiration date: 2026-08-28
-- Enforcement: `apps/studio/security-audit-exceptions.json` limits npm audit,
-  while `.trivyignore.yaml` limits the repository filesystem scan to the Studio
-  lockfile. Both exceptions expire on the same date.
+- Historical scope covered the Studio npm audit and lockfile scan.

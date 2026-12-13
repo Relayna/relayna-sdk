@@ -1,7 +1,9 @@
 site_name: Relayna SDK
-site_description: Documentation for Relayna SDK
+site_description: Run Python workers, publish tasks and verify results with RabbitMQ and Redis or Spooltail.
 repo_url: https://github.com/Relayna/relayna-sdk
 repo_name: Relayna/relayna-sdk
+exclude_docs: |
+  overrides/
 theme:
   name: material
   custom_dir: docs/overrides
@@ -33,6 +35,7 @@ theme:
 nav:
   - Overview: index.md
   - Run your first task:
+      - Install and check versions: releases.md
       - RabbitMQ + Redis: quickstart-rabbitmq.md
       - Spooltail: quickstart-spooltail.md
   - Build a service:
@@ -43,15 +46,17 @@ nav:
   - Operate and monitor:
       - Runtime controls: runtime-controls.md
       - Observability: observability.md
+      - Studio telemetry: studio-telemetry.md
       - Execution graphs: execution-graphs.md
       - AKS observability: aks-observability.md
       - Redis topologies: redis-topologies.md
       - Redis keys: redis-keys.md
-  - Install and upgrade:
-      - Releases: releases.md
-      - Migration v1 to v2: migration-v1-to-v2.md
+  - Migrate an existing service:
+      - Python imports: migration-v1-to-v2.md
       - JSON transport migration: json-transport-migration.md
-  - Development: development.md
+  - Contribute:
+      - Development: development.md
+      - Security exceptions: security-exceptions.md
 markdown_extensions:
   - md_in_html
   - admonition

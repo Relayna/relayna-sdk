@@ -4,10 +4,11 @@
 
 This repository uses a `src/` layout and `uv` for development workflows.
 
-Install the development environment:
+From the SDK repository root with Python 3.13+ and uv, install the locked
+development environment. Run the commands below from that root.
 
 ```bash
-uv sync --extra dev
+uv sync --locked --extra dev
 ```
 
 ## Run tests
@@ -29,8 +30,10 @@ Start RabbitMQ, Redis and a Spooltail 0.0.8 broker as described in the
 [RabbitMQ quickstart](quickstart-rabbitmq.md) and
 [Spooltail quickstart](quickstart-spooltail.md). Use disposable services
 since the FastAPI example declares and consumes the `orders` queues.
-The scripts accept `RABBITMQ_URL`, `REDIS_URL` and `SPOOLTAIL_TARGET` to
-override the default loopback endpoints.
+Reuse one checkout. Keep both sets of containers running in the same shell
+with `RABBITMQ_URL`, `REDIS_URL`, `SPOOLTAIL_TARGET` and `SPOOLTAIL_TLS` set
+as shown in the guides. Stop if any endpoint points outside the disposable
+stack. The integration tests use these variables directly.
 
 Run `make sync` after following the guides to restore the development tools.
 Install the native client with an authenticated GitHub CLI, then use the
@@ -42,12 +45,15 @@ make sync
 RELAYNA_TEST_QUICKSTARTS=1 .venv/bin/python -I -m pytest -q tests/test_quickstarts_live.py
 ```
 
+Expect **3 passed**. Run both guides’ cleanup steps when finished.
 To check just one backend, add `-k rabbitmq` or `-k spooltail`. The RabbitMQ
 case needs only RabbitMQ and Redis and can skip the Spooltail installer.
 
 ## Run real-stack smoke checks
 
-If you have RabbitMQ on `localhost:5672` and Redis on `localhost:6379`, run:
+These additional scripts use `localhost:5672` and `localhost:6379` directly.
+They bypass the quickstart port overrides. Run them only if those ports
+serve disposable RabbitMQ and Redis instances.
 
 ```bash
 PYTHONPATH=src ./.venv/bin/python scripts/real_fastapi_status_smoke.py
@@ -55,6 +61,8 @@ PYTHONPATH=src ./.venv/bin/python scripts/real_task_worker_smoke.py
 PYTHONPATH=src ./.venv/bin/python scripts/real_workflow_smoke.py
 PYTHONPATH=src ./.venv/bin/python scripts/real_sharded_aggregation_smoke.py
 PYTHONPATH=src ./.venv/bin/python scripts/real_alias_batch_task_smoke.py
+PYTHONPATH=src ./.venv/bin/python scripts/real_queue_args_smoke.py
+PYTHONPATH=src ./.venv/bin/python scripts/real_manual_retry_routed_smoke.py
 ```
 
 The sharded smoke uses deployment-scoped aggregation queue names so repeated
@@ -94,13 +102,20 @@ See [Install a release](releases.md#install-a-release) for package verification.
 ## Serve the docs locally
 
 ```bash
-uv run --extra dev mkdocs serve
+uv run --locked --extra dev mkdocs build --strict
+uv run --locked --extra dev mkdocs serve --dev-addr 127.0.0.1:22354
 ```
+
+Look for `Documentation built` and a zero exit status. Open `http://127.0.0.1:22354/`
+to check the navigation, search and both themes. Use Ctrl+C to stop.
+To refresh the terminal captures, use the tagged quickstart commands with
+disposable data, a clean prompt and no personal paths. Keep the printed
+task ID in the matching JSON block and verify the version in the image.
 
 ## Design notes
 
 Contributor-facing implementation plans live here when a feature needs design
-alignment before code lands. For the proposed multi-stage workflow topology,
+alignment before code lands. For the multi-stage workflow design,
 see [Workflow topology plan](workflow-topology-plan.md).
 
 ## Public API policy

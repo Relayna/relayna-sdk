@@ -2,7 +2,23 @@
 
 ## Public modules
 
-These packages are part of the documented v2 API surface.
+Import `__version__` from `relayna` and runtime classes from the modules
+below. Start with `relayna.contracts.TaskEnvelope` for task data. For RabbitMQ,
+choose a [topology](getting-started.md#choose-a-topology), publish with
+`relayna.rabbitmq` and process with `relayna.consumer`.
+
+## `relayna.spooltail`
+
+Use the [native client](spooltail.md#install-and-start-spooltail) from
+`relayna_spooltail` for the gRPC connection. The SDK adapter in
+`relayna.spooltail` provides:
+
+- `spooltail_task_event` to convert a task envelope for publication
+- `SpooltailTaskConsumer` and `SpooltailTaskContext` for leased work
+- `wait_for_spooltail_task` to read a terminal result
+- `create_spooltail_status_router` for FastAPI integration
+- `request_spooltail_cancellation` and `SpooltailFeedbackSession` for
+  [task controls](spooltail.md#cancel-a-task)
 
 ## `relayna.topology`
 

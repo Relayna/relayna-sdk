@@ -1,4 +1,8 @@
-# Migrate From v1 To v2
+# Migrate from flat imports to package roots
+
+Here **v1** and **v2** refer to the old and new Python module layouts.
+SDK 1.17.0 already uses the v2 layout. For current package versions, see
+[SDK releases](releases.md).
 
 Relayna v2 is an intentional breaking change. The main shift is structural:
 the old flat public modules are gone, and the library now expects users to
