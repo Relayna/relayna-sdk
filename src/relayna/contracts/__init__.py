@@ -7,6 +7,15 @@ from .aliases import (
     public_output_aliases,
 )
 from .compatibility import ensure_status_event_id, is_batch_task_payload, normalize_task_collection
+from .interactions import (
+    InteractionAction,
+    InteractionCommand,
+    InteractionDescriptor,
+    InteractionMeta,
+    InteractionQuestion,
+    InteractionReceipt,
+    InteractionRejected,
+)
 from .schemas import ActionSchema, PayloadSchema, WorkflowActionSchema
 from .status import StatusEventEnvelope, TerminalStatusSet
 from .task import BatchTaskEnvelope, TaskEnvelope
@@ -16,6 +25,13 @@ __all__ = [
     "ActionSchema",
     "BatchTaskEnvelope",
     "ContractAliasConfig",
+    "InteractionAction",
+    "InteractionCommand",
+    "InteractionDescriptor",
+    "InteractionMeta",
+    "InteractionQuestion",
+    "InteractionReceipt",
+    "InteractionRejected",
     "PayloadSchema",
     "StatusEventEnvelope",
     "TaskEnvelope",

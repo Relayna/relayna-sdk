@@ -446,3 +446,114 @@ async def test_feedback_seal_survives_restart_and_lease_reassignment(tmp_path: P
             while not await replacement.run_once():
                 await asyncio.sleep(0.025)
             assert (await restarted.latest("status", task_id)).event["status"] == "completed"
+
+
+@pytest.mark.skipif(not _BROKER_BINARY, reason="requires a disposable Spooltail broker with DEFER")
+@pytest.mark.asyncio
+async def test_interaction_receipt_reclaim_decision_and_seal(tmp_path: Path) -> None:
+    from httpx import ASGITransport
+
+    from relayna.contracts import InteractionDescriptor, InteractionMeta, InteractionQuestion
+
+    native = pytest.importorskip("relayna_spooltail")
+    if not hasattr(native.SettlementAction, "DEFER"):
+        pytest.skip("native client does not support deferral")
+    assert _BROKER_BINARY is not None
+    descriptor = InteractionDescriptor.model_validate(
+        {
+            "version": "1.0",
+            "title": "Translation",
+            "input_schema": {"type": "object"},
+            "actions": [
+                {
+                    "name": "answer",
+                    "title": "Answer",
+                    "input_schema": {
+                        "type": "object",
+                        "properties": {"answer": {"type": "string"}},
+                        "required": ["answer"],
+                    },
+                }
+            ],
+        }
+    )
+    state = InteractionMeta(
+        revision=0, allowed_actions=["answer"], question=InteractionQuestion(id="q1", prompt="Which bank?")
+    )
+    topics = {"task_topic": "work", "status_topic": "status", "feedback_topic": "feedback"}
+    command = {
+        "interaction_id": "reply-1",
+        "action": "answer",
+        "input": {"answer": "riverbank"},
+        "question_id": "q1",
+        "expected_revision": 0,
+    }
+    path = "/tasks/task/interactions"
+
+    async def authorize(request, task_id, payload):
+        return task_id == "task" and request.headers.get("authorization") == "Bearer demo"
+
+    async def deny_ws(websocket, task_id):
+        return False
+
+    async def handle(task, context):
+        assert context.retry_attempt == 0
+        if not context.redelivered:
+            await context.publish_interaction(status="waiting_for_input", state=state)
+            await context.defer(delay_ms=20)
+            return
+        assert context.deferrals == 1
+        [update] = await context.feedback_history()
+        assert update.payload == command
+        accepted = context.validate_interaction(update, descriptor=descriptor, state=state)
+        assert accepted.input == command["input"]
+        await context.publish_interaction_decision(update, disposition="applied", revision=1)
+        await context.seal_feedback(after=update.feedback_id)
+        await context.publish_interaction(status="completed", state=InteractionMeta(revision=1))
+
+    async with (
+        asyncio.timeout(15),
+        _disposable_broker(_BROKER_BINARY, tmp_path / "journal") as endpoints,
+        native.SpooltailClient(endpoints[0], tls=False) as broker,
+    ):
+        app = FastAPI()
+        app.include_router(
+            create_spooltail_status_router(
+                get_client=lambda: broker,
+                service="translate",
+                spooltail_ws_url=endpoints[1],
+                authorize_feedback=deny_ws,
+                interaction=descriptor,
+                authorize_interaction=authorize,
+                **topics,
+            )
+        )
+        worker = SpooltailTaskConsumer(client=broker, handler=handle, **topics)
+        async with AsyncClient(transport=ASGITransport(app), base_url="http://service") as http:
+            assert (await http.post("/tasks", json={"task_id": "task", "payload": {}})).status_code == 202
+            assert await worker.run_once()
+            assert (await http.post(path, json=command)).status_code == 403
+            http.headers["authorization"] = "Bearer demo"
+            first = await http.post(path, json=command)
+            assert first.status_code == 202
+            assert first.json() == {
+                "task_id": "task",
+                "interaction_id": "reply-1",
+                "status": "received",
+                "offset": first.json()["offset"],
+            }
+            assert (await http.post(path, json=command | {"input": {"answer": "other"}})).status_code == 409
+            while not await worker.run_once():
+                await asyncio.sleep(0.01)
+            retry = await http.post(path, json=command)
+            assert retry.status_code == 202 and retry.json() == first.json()
+            assert (await http.post(path, json=command | {"interaction_id": "reply-2"})).status_code == 409
+            history = (await http.get("/history/task")).json()["events"]
+            assert [event["status"] for event in history] == ["waiting_for_input", "feedback", "completed"]
+            assert (await http.get("/status/task")).json()["event"] == history[-1]
+            stream = await http.get("/events/task", headers={"Last-Event-ID": history[0]["event_id"]})
+            assert "riverbank" not in stream.text
+            assert [json.loads(line[6:]) for line in stream.text.splitlines() if line.startswith("data: ")] == [
+                {},
+                *history[1:],
+            ]

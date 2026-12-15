@@ -18,11 +18,13 @@ from .worker import SpooltailTaskConsumer, SpooltailTaskContext
 
 if TYPE_CHECKING:
     from ._cancellation import request_spooltail_cancellation as request_spooltail_cancellation
+    from ._interactions import request_spooltail_interaction as request_spooltail_interaction
     from .fastapi import create_spooltail_status_router as create_spooltail_status_router
 
 _WEB_EXPORTS = {
     "create_spooltail_status_router": ".fastapi",
     "request_spooltail_cancellation": "._cancellation",
+    "request_spooltail_interaction": "._interactions",
 }
 
 
@@ -53,6 +55,7 @@ __all__ = [
     "SpooltailTaskContext",
     "create_spooltail_status_router",
     "request_spooltail_cancellation",
+    "request_spooltail_interaction",
     "spooltail_task_event",
     "wait_for_spooltail_task",
 ]

@@ -5,6 +5,8 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
+_TASK_ID_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._~-]{0,255}$"
+
 
 class TaskEnvelope(BaseModel):
     """Canonical task message shape for transport."""

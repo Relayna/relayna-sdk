@@ -19,6 +19,8 @@ Use the [native client](spooltail.md#install-and-start-spooltail) from
 - `create_spooltail_status_router` for FastAPI integration
 - `request_spooltail_cancellation` and `SpooltailFeedbackSession` for
   [task controls](spooltail.md#cancel-a-task)
+- `request_spooltail_interaction` for [interactive tasks](interactive-tasks.md)
+  with typed descriptors, commands, receipts and metadata in `relayna.contracts`
 
 ## `relayna.topology`
 

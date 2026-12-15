@@ -12,9 +12,11 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validato
 from ..api.capabilities_routes import STATUS_CAPABILITY_ROUTE_IDS, relayna_version
 from ..api.schemas import AliasConfigSummary, CapabilityDocument, CapabilityServiceMetadata
 from ..api.status_routes import _create_status_router
+from ..contracts import InteractionDescriptor
 from ..status.stream import _sse_event
 from ._cancellation import _register_cancellation_route
 from ._feedback_gateway import _FeedbackAuthorization, _is_websocket_url, _register_feedback_gateway
+from ._interactions import _InteractionAuthorization, _register_interaction_route
 from ._recovery import _RECOVERY_ROUTES, _RECOVERY_TASK_ID, _register_recovery_routes
 from ._submission import _publish_submission
 from .contracts import _TASK_ID_PATTERN, SpooltailCancellationMode, spooltail_task_event
@@ -59,6 +61,8 @@ def create_spooltail_status_router(
     feedback_topic: str | None = None,
     spooltail_ws_url: str | None = None,
     authorize_feedback: _FeedbackAuthorization | None = None,
+    interaction: InteractionDescriptor | dict[str, Any] | None = None,
+    authorize_interaction: _InteractionAuthorization | None = None,
     broker_version: str | None = None,
     recovery_enabled: bool = False,
 ) -> APIRouter:
@@ -81,6 +85,13 @@ def create_spooltail_status_router(
             raise ValueError("Spooltail feedback requires a broker WebSocket URL and authorization policy")
     elif authorize_feedback is not None:
         raise ValueError("Spooltail feedback authorization requires a feedback topic")
+    if interaction is not None and (feedback_topic is None or authorize_interaction is None):
+        raise ValueError("Interactions require configured Spooltail feedback and an interaction authorization policy")
+    if interaction is None and authorize_interaction is not None:
+        raise ValueError("Interaction authorization requires an interaction descriptor")
+    descriptor = (
+        InteractionDescriptor.model_validate(interaction).model_copy(deep=True) if interaction is not None else None
+    )
     if recovery_enabled and task_topic is None:
         raise ValueError("Spooltail recovery requires task submission")
     source = _SpooltailStatusSource(get_client, status_topic)
@@ -119,7 +130,9 @@ def create_spooltail_status_router(
             + (["spooltail.cancel.v1"] if cancel_topic is not None else [])
             + ([f"spooltail.cancel.{mode}.v1" for mode in cancel_modes] if extended_cancellation else [])
             + (["spooltail.feedback.v1"] if feedback_topic is not None else [])
-            + (["spooltail.recovery.v1"] if recovery_enabled else []),
+            + (["spooltail.recovery.v1"] if recovery_enabled else [])
+            + (["relayna.interactions.v1"] if descriptor is not None else []),
+            interaction=descriptor,
             service_metadata=CapabilityServiceMetadata(
                 service_title=service,
                 capability_path=_CAPABILITY_PATH,
@@ -138,6 +151,11 @@ def create_spooltail_status_router(
                 raise HTTPException(status_code=422, detail="Task ID is reserved for recovery")
             if task.service is not None and task.service != service:
                 raise HTTPException(status_code=422, detail="Task service does not match this endpoint")
+            if descriptor is not None:
+                try:
+                    descriptor.validate_submission(task.task_id, task.payload)
+                except ValueError as exc:
+                    raise HTTPException(status_code=422, detail="Invalid interaction task input") from exc
             event = spooltail_task_event(
                 task.model_dump(exclude_none=True) | {"service": service, "created_at": task.created_at.astimezone(UTC)}
             )
@@ -165,6 +183,18 @@ def create_spooltail_status_router(
             _register_feedback_gateway(
                 router, spooltail_ws_url, task_topic, status_topic, feedback_topic, authorize_feedback
             )
+
+            if descriptor is not None:
+                assert authorize_interaction is not None
+                _register_interaction_route(
+                    router,
+                    spooltail_ws_url,
+                    task_topic,
+                    status_topic,
+                    feedback_topic,
+                    descriptor,
+                    authorize_interaction,
+                )
 
     return router
 

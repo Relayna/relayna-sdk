@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+### Added
+
+- Opt Spooltail services into interactive tasks with a discoverable input
+  schema, authorized HTTP receipts and typed worker questions and decisions.
+- Release a work lease while waiting for input with `context.defer()` on
+  compatible Spooltail clients and brokers. Deferrals preserve retry budgets.
+
 ## SDK 1.17.0 - 2026-12-12
 
 ### Added
