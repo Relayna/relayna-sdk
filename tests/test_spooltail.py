@@ -408,6 +408,37 @@ async def test_subscription_maps_broker_errors_to_sse(mock_connection: AsyncMock
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("disconnect", [False, True])
+async def test_quiet_sse_keeps_one_subscription(mock_connection, monkeypatch, disconnect):
+    from relayna.spooltail import fastapi
+
+    monkeypatch.setattr(fastapi, "_KEEPALIVE_SECONDS", 0.01)
+    publish = asyncio.Event()
+    closed = asyncio.Event()
+
+    async def subscribe(topic, task_id, *, after):
+        try:
+            yield SimpleNamespace(kind="ready", data={})
+            await publish.wait()
+            yield SimpleNamespace(kind="status", data={"status": "completed", "event_id": "next"})
+        finally:
+            closed.set()
+
+    mock_connection.subscribe = Mock(side_effect=subscribe)
+    source = fastapi._SpooltailStatusSource(lambda: mock_connection, "relayna.status")
+    async with aclosing(source.stream("t", last_event_id="previous")) as stream:
+        assert b"event: ready" in await anext(stream)
+        for _ in range(2):
+            assert (await asyncio.wait_for(anext(stream), timeout=1)).startswith(b":")
+        if not disconnect:
+            publish.set()
+            assert b"event: status" in await anext(stream)
+            assert await anext(stream, None) is None
+    mock_connection.subscribe.assert_called_once_with("relayna.status", "t", after="previous")
+    assert closed.is_set()
+
+
+@pytest.mark.asyncio
 async def test_completion_replays_exact_request_after_ambiguous_rpc(mock_connection: AsyncMock) -> None:
     async def handler(task: TaskEnvelope, context: SpooltailTaskContext) -> None:
         await context.publish_status(StatusEventEnvelope(task_id="wrong", status="completed", result={"ok": True}))
