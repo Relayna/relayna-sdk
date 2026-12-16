@@ -191,3 +191,13 @@ async def test_persist_dlq_record_none_and_cancellation_paths() -> None:
 
     with pytest.raises(__import__("asyncio").CancelledError):
         await _persist_dlq_record(Store(), **kwargs)
+
+
+@pytest.mark.asyncio
+async def test_rabbitmq_keeps_legacy_and_conversation_metadata_on_the_same_status_path() -> None:
+    context = task_context()
+    for value in ("legacy", {"reply_to": "m1"}):
+        await context.publish_status(status="feedback", message="Almost done", meta={"conversation": value})
+        event = context.rabbitmq.statuses[-1]  # type: ignore[attr-defined]
+        assert event.as_transport_dict()["meta"]["conversation"] == value
+    assert event.conversation.reply_to == "m1"

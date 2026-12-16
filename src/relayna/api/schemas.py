@@ -4,7 +4,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field, SerializerFunctionWrapHandler, model_serializer
 
-from ..contracts import ActionSchema, InteractionDescriptor
+from ..contracts import ActionSchema, ConversationDescriptor, InteractionDescriptor
 
 
 class StageSummaryResponse(BaseModel):
@@ -65,6 +65,7 @@ class CapabilityDocument(BaseModel):
     feature_flags: list[str] = Field(default_factory=list)
     service_metadata: CapabilityServiceMetadata
     interaction: InteractionDescriptor | None = None
+    conversation: ConversationDescriptor | None = None
 
     @model_serializer(mode="wrap")
     def _wire_document(self, serialize: SerializerFunctionWrapHandler):
@@ -72,6 +73,8 @@ class CapabilityDocument(BaseModel):
         document = serialize(self)
         if self.interaction is None:
             document.pop("interaction", None)
+        if self.conversation is None:
+            document.pop("conversation", None)
         return document
 
 

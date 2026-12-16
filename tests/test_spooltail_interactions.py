@@ -13,12 +13,15 @@ from httpx import ASGITransport, AsyncClient, HTTPStatusError, MockTransport, Re
 
 from relayna.consumer import RetryPolicy
 from relayna.contracts import (
+    ConversationDescriptor,
+    ConversationSnapshot,
     InteractionCommand,
     InteractionDescriptor,
     InteractionMeta,
     InteractionQuestion,
     InteractionReceipt,
     InteractionRejected,
+    StatusEventEnvelope,
     TaskEnvelope,
 )
 from relayna.spooltail import (
@@ -469,3 +472,221 @@ async def test_helper_requires_complete_decisions_and_a_seal_before_success(brok
     assert await SpooltailTaskConsumer(client=broker, handler=handle, feedback_topic="updates").run_once()
     assert broker.publish.await_count == 1
     assert broker.complete.await_args.args[2]["status"] == "failed"
+
+
+CONVERSATION = {
+    "version": "1.0",
+    "natural_language": True,
+    "strategy": "incremental",
+    "streaming": True,
+    "revisions": True,
+    "side_effects": "read_only",
+    "output": "text",
+}
+EDITABLE = DESCRIPTOR | {
+    "actions": [
+        action("message", text={"type": "string"}),
+        action("restore", content_revision={"type": "integer"}),
+        action("finish"),
+    ],
+}
+MESSAGE = {"interaction_id": "m1", "action": "message", "input": {"text": "How far?"}, "expected_revision": 0}
+RESTORE = {"interaction_id": "r1", "action": "restore", "input": {"content_revision": 1}, "expected_revision": 0}
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"version": "1.1"},
+        {"natural_language": "true"},
+        {"strategy": "unknown"},
+        {"streaming": 1},
+        {"revisions": None},
+        {"side_effects": "none"},
+        {"output": "json"},
+        {"unexpected": False},
+    ],
+)
+def test_conversation_capability_is_complete_and_strict(changes):
+    with pytest.raises(ValueError):
+        ConversationDescriptor.model_validate(CONVERSATION | changes)
+    for missing in CONVERSATION:
+        with pytest.raises(ValueError):
+            ConversationDescriptor.model_validate({key: v for key, v in CONVERSATION.items() if key != missing})
+
+
+@pytest.mark.asyncio
+async def test_conversation_advertisement_requires_matching_actions():
+    options = router_options()
+    async with service(options) as http:
+        assert "conversation" not in (await http.get("/relayna/capabilities")).json()
+    options["conversation"] = CONVERSATION.copy()
+    with pytest.raises(ValueError, match="descriptor"):
+        service(options | {"interaction": None, "authorize_interaction": None})
+    for actions in (
+        [],
+        [action("message")],
+        [action("message", text={"type": "integer"})],
+        [EDITABLE["actions"][0], action("restore", value={"type": "integer"})],
+    ):
+        with pytest.raises(ValueError):
+            service(options | {"interaction": DESCRIPTOR | {"actions": actions}})
+    options["interaction"] = EDITABLE
+    for key in ("natural_language", "revisions"):
+        with pytest.raises(ValueError):
+            service(options | {"conversation": CONVERSATION | {key: False}})
+    async with service(options) as http:
+        options["conversation"]["output"] = "sources"
+        capabilities = (await http.get("/relayna/capabilities")).json()
+        assert capabilities["conversation"] == CONVERSATION
+        assert capabilities["interaction"] == EDITABLE
+        assert capabilities["feature_flags"][-2:] == ["relayna.interactions.v1", "relayna.conversation.v1"]
+
+    sources = CONVERSATION | {
+        "natural_language": False,
+        "strategy": "reexecute",
+        "streaming": False,
+        "revisions": False,
+        "output": "sources",
+    }
+    async with service(options | {"interaction": DESCRIPTOR | {"actions": []}, "conversation": sources}) as http:
+        assert (await http.get("/relayna/capabilities")).json()["conversation"] == sources
+        assert (await http.post(PATH, json=MESSAGE)).status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_conversation_commands_checked_at_admission_and_replay(monkeypatch):
+    assert InteractionCommand.message("m1", "How far?", expected_revision=0).model_dump() == MESSAGE
+    assert InteractionCommand.restore("r1", 1, expected_revision=0).model_dump() == RESTORE
+    with pytest.raises(ValueError):
+        InteractionCommand.message("m1", " ", expected_revision=0)
+    with pytest.raises(ValueError):
+        InteractionCommand.restore("r1", True, expected_revision=0)
+    descriptor = InteractionDescriptor.model_validate(EDITABLE)
+    options = router_options() | {"interaction": descriptor, "conversation": CONVERSATION}
+    context = SpooltailTaskContext(
+        AsyncMock(), "events", TaskEnvelope(task_id="task"), generation=1, max_retries=0, feedback_topic="updates"
+    )
+    state = InteractionMeta(revision=0, allowed_actions=["message", "restore"])
+
+    def validate(command, current=state):
+        return context.validate_interaction(
+            SpooltailFeedback("task", command["interaction_id"], command),
+            descriptor=descriptor,
+            state=current,
+            conversation=CONVERSATION,
+        )
+
+    send = AsyncMock(return_value=SpooltailFeedbackReceipt("task", "m1", 1, 1))
+    monkeypatch.setattr(SpooltailFeedbackSession, "send_feedback", send)
+    async with service(options) as http:
+        for invalid in [
+            MESSAGE | {"input": {"text": "   "}},
+            MESSAGE | {"input": {"text": "private", "role": "admin"}},
+            *[RESTORE | {"input": {"content_revision": n}} for n in (True, 0, -1, "1", 1.0)],
+            *[{k: v for k, v in cmd.items() if k != "expected_revision"} for cmd in (MESSAGE, RESTORE)],
+            {"interaction_id": "f", "action": "finish", "input": {}},
+        ]:
+            response = await http.post(PATH, json=invalid)
+            assert response.status_code == 422 and "private" not in response.text
+            with pytest.raises(InteractionRejected, match="invalid_command"):
+                validate(invalid)
+        options["authorize_interaction"].assert_not_awaited()
+        assert (await http.post(PATH, json=MESSAGE)).status_code == 403
+        send.assert_not_awaited()
+        options["authorize_interaction"].return_value = True
+        for command in (MESSAGE, RESTORE):
+            assert (await request_spooltail_interaction(http, "task", command)).interaction_id == command[
+                "interaction_id"
+            ]
+            send.assert_awaited_with("task", command, feedback_id=command["interaction_id"])
+            assert validate(command).model_dump() == command
+            with pytest.raises(InteractionRejected, match="stale_revision"):
+                validate(command, InteractionMeta(revision=1))
+            with pytest.raises(InteractionRejected, match="action_not_allowed"):
+                validate(command, InteractionMeta(revision=0, allowed_actions=["approve"]))
+
+
+@pytest.mark.asyncio
+async def test_reply_and_cumulative_partial_are_distinct_from_a_snapshot(broker):
+    state = InteractionMeta(revision=0, allowed_actions=["message"])
+    update = SpooltailFeedback("task", "m1", MESSAGE)
+    snapshot = ConversationSnapshot(task_id="task", content_revision=1, text="Final")
+
+    async def handle(task, context):
+        await context.publish_partial(state=state, sequence=0, text="F")
+        await context.reply(update, state=state, message="Almost done.")
+        await context.publish_partial(state=state, sequence=1, text="Fi")
+        with pytest.raises(ValueError, match="increase"):
+            await context.publish_partial(state=state, sequence=1, text="duplicate")
+        with pytest.raises(ValueError, match="message"):
+            await context.reply(SpooltailFeedback("task", "r1", RESTORE), state=state, message="ignored")
+        changed = InteractionMeta(revision=1)
+        await context.publish_interaction(state=changed, status="revising")
+        with pytest.raises(ValueError, match="increase"):
+            await context.publish_partial(state=state, sequence=2, text="superseded")
+        await context.publish_partial(state=changed, sequence=0, text="Fin", status="revising")
+        with pytest.raises(ValueError, match="another task"):
+            await context.publish_snapshot(state=changed, snapshot=snapshot.model_copy(update={"task_id": "other"}))
+        await context.publish_snapshot(state=changed, snapshot=snapshot)
+        await context.seal_feedback(after="m1")
+        await context.publish_snapshot(status="completed", state=changed, snapshot=snapshot)
+
+    assert await SpooltailTaskConsumer(client=broker, handler=handle, feedback_topic="updates").run_once()
+    first, reply, second, reset, replacement, settled = [
+        StatusEventEnvelope.model_validate(call.args[1]) for call in broker.publish.await_args_list
+    ]
+    assert first.meta["conversation"] == {"partial": True, "sequence": 0}
+    assert reply.message == "Almost done." and reply.meta["conversation"] == {"reply_to": "m1"}
+    assert reply.meta["interaction"] == state.model_dump() | {
+        "interaction_id": "m1",
+        "action": "message",
+        "disposition": "applied",
+    }
+    assert "How far?" not in reply.model_dump_json()
+    assert second.result == {"text": "Fi"}
+    assert reset.result is None and reset.conversation is None
+    assert replacement.status == "revising" and replacement.meta["interaction"]["revision"] == 1
+    assert all(ConversationSnapshot.from_event(e) is None for e in (first, reply, second, replacement))
+    completed = StatusEventEnvelope.model_validate(broker.complete.await_args.args[2])
+    assert completed.event_id != settled.event_id
+    assert ConversationSnapshot.from_event(completed) == ConversationSnapshot.from_event(settled) == snapshot
+
+
+@pytest.mark.asyncio
+async def test_existing_custom_message_action_keeps_its_schema_without_conversation(monkeypatch):
+    options = router_options()
+    options["interaction"]["actions"] = [action("message", code={"type": "integer"})]
+    options["authorize_interaction"].return_value = True
+    legacy = {"interaction_id": "m1", "action": "message", "input": {"code": 42}}
+    send = AsyncMock(return_value=SpooltailFeedbackReceipt("task", "m1", 1, 1))
+    monkeypatch.setattr(SpooltailFeedbackSession, "send_feedback", send)
+    async with service(options) as http:
+        assert (await http.post(PATH, json=legacy)).status_code == 202
+        send.assert_awaited_once_with("task", legacy, feedback_id="m1")
+        assert (await http.post(PATH, json=MESSAGE)).status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_conversation_publisher_blocks_gated_output_and_incomplete_results(broker):
+    context = SpooltailTaskContext(
+        broker, "events", TaskEnvelope(task_id="task"), generation=1, max_retries=0, feedback_topic="updates"
+    )
+    state = InteractionMeta(revision=1, allowed_actions=["approve", "cancel"])
+    snapshot = ConversationSnapshot(task_id="task", content_revision=1, text="private")
+    with pytest.raises(ValueError):
+        await context.publish_snapshot(state=state, status="waiting_for_approval", snapshot=snapshot)
+    with pytest.raises(ValueError):
+        await context.publish_interaction(
+            state=state,
+            status="completed",
+            conversation={"partial": True, "sequence": 1},
+            result={"text": "unfinished"},
+        )
+    with pytest.raises(ValueError):
+        await context.publish_interaction(state=state, status="running", conversation={"content_revision": 1})
+    broker.publish.assert_not_awaited()
+    await context.publish_interaction(state=state, status="waiting_for_approval", message="Ready for approval")
+    event = broker.publish.await_args.args[1]
+    assert event["message"] == "Ready for approval"
+    assert "result" not in event and "private" not in str(event)

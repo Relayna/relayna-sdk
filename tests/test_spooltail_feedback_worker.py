@@ -518,3 +518,112 @@ async def test_feedback_outcomes_reject_invalid_metadata(
     with pytest.raises(ValueError, match=error):
         await context.publish_feedback_outcome(feedback_id, disposition, revision=revision, reason=reason)
     client.publish.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_pending_work_follows_feedback_until_superseded_and_closes_both_tasks(client):
+    started, work_closed, stream_closed = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    seen = []
+
+    async def subscribe(*args, **kwargs):
+        try:
+            await started.wait()
+            yield _delivery("F1")
+            yield _delivery("F2")
+            pytest.fail("Reading beyond an accepted edit loses the cursor")
+        finally:
+            stream_closed.set()
+
+    async def work():
+        try:
+            started.set()
+            await asyncio.Future()
+        finally:
+            work_closed.set()
+
+    async def decide(update):
+        assert not work_closed.is_set()
+        seen.append(update.feedback_id)
+        return update.feedback_id == "F2"
+
+    client.subscribe = Mock(side_effect=subscribe)
+    context = SpooltailTaskContext(
+        client, "status", TaskEnvelope(task_id="task"), generation=1, max_retries=0, feedback_topic="updates"
+    )
+    async with asyncio.timeout(2):
+        assert await context.run_with_feedback(work, on_feedback=decide, after="F0") is None
+    assert seen == ["F1", "F2"]
+    assert work_closed.is_set() and stream_closed.is_set()
+    client.subscribe.assert_called_once_with("updates", "task", after="F0")
+
+
+@pytest.mark.asyncio
+async def test_pending_feedback_can_be_cancelled_and_replayed_on_reclaim(client):
+    active = asyncio.Event()
+    stopped = []
+    replayed = []
+
+    async def subscribe(*args, **kwargs):
+        try:
+            yield _delivery("F1")
+            await asyncio.Future()
+        finally:
+            stopped.append("stream")
+
+    async def handler(task, context):
+        async def work():
+            try:
+                if context.redelivered:
+                    await active.wait()
+                    return "fresh"
+                await asyncio.Future()
+            finally:
+                stopped.append("work")
+
+        async def decide(update):
+            replayed.append(update.feedback_id)
+            active.set()
+            return False
+
+        result = await context.run_with_feedback(work, on_feedback=decide)
+        await context.seal_feedback(after="F1")
+        await context.publish_status(status="completed", result={"text": result})
+
+    client.subscribe = Mock(side_effect=subscribe)
+    worker = SpooltailTaskConsumer(client=client, handler=handler, feedback_topic="updates")
+    async with asyncio.timeout(2):
+        attempt = asyncio.create_task(worker.run_once())
+        await active.wait()
+        attempt.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await attempt
+        client.complete.assert_not_awaited()
+        client.settle.assert_not_awaited()
+        client.seal_feedback.assert_not_awaited()
+        assert sorted(stopped) == ["stream", "work"]
+        active.clear()
+        client.claim.return_value.generation = 2
+        assert await worker.run_once()
+    assert replayed == ["F1", "F1"]
+    assert sorted(stopped) == ["stream", "stream", "work", "work"]
+    assert client.complete.await_args.args[2]["result"] == {"text": "fresh"}
+
+
+@pytest.mark.parametrize("error", [None, _CursorGap, ValueError])
+@pytest.mark.asyncio
+async def test_feedback_failure_cancels_work_and_propagates(client, error):
+    async def subscribe(*args, **kwargs):
+        if error is _CursorGap:
+            raise _CursorGap()
+        if error is ValueError:
+            yield _delivery("F1")
+
+    client.subscribe = Mock(side_effect=subscribe)
+    context = SpooltailTaskContext(
+        client, "status", TaskEnvelope(task_id="task"), generation=1, max_retries=0, feedback_topic="updates"
+    )
+    pending = asyncio.Future()
+    async with asyncio.timeout(2):
+        with pytest.raises(error or RuntimeError):
+            await context.run_with_feedback(lambda: pending, on_feedback=AsyncMock(side_effect=ValueError))
+    assert pending.cancelled()

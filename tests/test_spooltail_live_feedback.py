@@ -274,8 +274,10 @@ async def test_live_feedback_survives_disconnect_and_worker_reclaim(tmp_path: Pa
 
 
 @asynccontextmanager
-async def _disposable_broker(binary: str, data_dir: Path) -> AsyncIterator[tuple[str, str]]:
+async def _disposable_broker(binary: str, data_dir: Path, *, wake: bool = False) -> AsyncIterator[tuple[str, str]]:
     env = {key: value for key, value in os.environ.items() if not key.startswith("SPOOLTAIL_")}
+    if wake:
+        env["SPOOLTAIL_WAKE_DEFERRED"] = "1"
     process = await asyncio.create_subprocess_exec(
         binary,
         env=env
@@ -450,7 +452,8 @@ async def test_feedback_seal_survives_restart_and_lease_reassignment(tmp_path: P
 
 @pytest.mark.skipif(not _BROKER_BINARY, reason="requires a disposable Spooltail broker with DEFER")
 @pytest.mark.asyncio
-async def test_interaction_receipt_reclaim_decision_and_seal(tmp_path: Path) -> None:
+@pytest.mark.parametrize("wake", [False, True] if os.environ.get("SPOOLTAIL_TEST_WAKE_DEFERRED") == "1" else [False])
+async def test_interaction_receipt_reclaim_decision_and_seal(tmp_path: Path, wake: bool) -> None:
     from httpx import ASGITransport
 
     from relayna.contracts import InteractionDescriptor, InteractionMeta, InteractionQuestion
@@ -480,7 +483,11 @@ async def test_interaction_receipt_reclaim_decision_and_seal(tmp_path: Path) -> 
     state = InteractionMeta(
         revision=0, allowed_actions=["answer"], question=InteractionQuestion(id="q1", prompt="Which bank?")
     )
-    topics = {"task_topic": "work", "status_topic": "status", "feedback_topic": "feedback"}
+    topics = {
+        "task_topic": "translate.tasks",
+        "status_topic": "translate.status",
+        "feedback_topic": "translate.feedback",
+    }
     command = {
         "interaction_id": "reply-1",
         "action": "answer",
@@ -500,7 +507,7 @@ async def test_interaction_receipt_reclaim_decision_and_seal(tmp_path: Path) -> 
         assert context.retry_attempt == 0
         if not context.redelivered:
             await context.publish_interaction(status="waiting_for_input", state=state)
-            await context.defer(delay_ms=20)
+            await context.defer(delay_ms=60_000 if wake else 20)
             return
         assert context.deferrals == 1
         [update] = await context.feedback_history()
@@ -513,7 +520,7 @@ async def test_interaction_receipt_reclaim_decision_and_seal(tmp_path: Path) -> 
 
     async with (
         asyncio.timeout(15),
-        _disposable_broker(_BROKER_BINARY, tmp_path / "journal") as endpoints,
+        _disposable_broker(_BROKER_BINARY, tmp_path / "journal", wake=wake) as endpoints,
         native.SpooltailClient(endpoints[0], tls=False) as broker,
     ):
         app = FastAPI()
@@ -557,3 +564,24 @@ async def test_interaction_receipt_reclaim_decision_and_seal(tmp_path: Path) -> 
                 {},
                 *history[1:],
             ]
+
+
+@pytest.mark.skipif(not _BROKER_BINARY, reason="requires a disposable Spooltail broker")
+@pytest.mark.asyncio
+async def test_conversation_example_answers_during_pending_work(tmp_path: Path) -> None:
+    import runpy
+
+    from relayna.contracts import ConversationSnapshot
+
+    pytest.importorskip("relayna_spooltail")
+    assert _BROKER_BINARY is not None
+    example = runpy.run_path(str(Path(__file__).parents[1] / "examples/spooltail_conversation.py"))
+    async with _disposable_broker(_BROKER_BINARY, tmp_path / "journal") as endpoints:
+        partial, reply, complete = await example["demonstrate"](*endpoints)
+    assert partial.conversation.partial is True and partial.result == {"text": "A"}
+    assert reply.message == "3 words" and reply.conversation.reply_to == "m1"
+    assert all(event.meta["interaction"]["revision"] == 0 for event in (partial, reply, complete))
+    assert complete.status == "completed"
+    assert ConversationSnapshot.from_event(complete) == ConversationSnapshot(
+        task_id="title", content_revision=1, text="A Winter Walk"
+    )

@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .aliases import normalize_event_aliases
 from .compatibility import ensure_status_event_id
+from .conversation import ConversationMeta
 
 
 class StatusEventEnvelope(BaseModel):
@@ -25,6 +26,15 @@ class StatusEventEnvelope(BaseModel):
     event_id: str | None = None
     service: str | None = None
     spec_version: str = "1.0"
+
+    @property
+    def conversation(self) -> ConversationMeta | None:
+        """Read conversation v1 explicitly so older applications retain arbitrary metadata."""
+        if "conversation" not in self.meta:
+            return None
+        meta = ConversationMeta.model_validate(self.meta["conversation"])
+        meta.validate_event(self.status, self.result)
+        return meta
 
     def as_transport_dict(self) -> dict[str, Any]:
         data = self.model_dump(mode="json", exclude_none=True)

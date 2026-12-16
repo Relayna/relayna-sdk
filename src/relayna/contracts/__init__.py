@@ -7,6 +7,7 @@ from .aliases import (
     public_output_aliases,
 )
 from .compatibility import ensure_status_event_id, is_batch_task_payload, normalize_task_collection
+from .conversation import ConversationDescriptor, ConversationMeta, ConversationSnapshot
 from .interactions import (
     InteractionAction,
     InteractionCommand,
@@ -25,6 +26,9 @@ __all__ = [
     "ActionSchema",
     "BatchTaskEnvelope",
     "ContractAliasConfig",
+    "ConversationDescriptor",
+    "ConversationMeta",
+    "ConversationSnapshot",
     "InteractionAction",
     "InteractionCommand",
     "InteractionDescriptor",

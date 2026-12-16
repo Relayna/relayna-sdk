@@ -3,6 +3,8 @@ from pydantic import ValidationError
 
 from relayna.contracts import (
     ContractAliasConfig,
+    ConversationMeta,
+    ConversationSnapshot,
     StatusEventEnvelope,
     TaskEnvelope,
     TerminalStatusSet,
@@ -107,3 +109,67 @@ def test_workflow_envelope_accepts_priority_in_amqp_range() -> None:
 def test_workflow_envelope_rejects_invalid_priority(priority: object) -> None:
     with pytest.raises(ValidationError):
         WorkflowEnvelope(task_id="task-123", stage="planner", priority=priority)
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {},
+        {"reply_to": None},
+        {"reply_to": "bad/id"},
+        {"sequence": -1},
+        {"partial": 1},
+        {"sequence": False},
+        {"content_revision": 0},
+        {"content_revision": True},
+        {"description": "x" * 257},
+        {"partial": True},
+        {"partial": True, "sequence": 1, "content_revision": 2},
+        {"content_revision": 1, "parent_content_revision": 1},
+        {"text": "private"},
+    ],
+)
+def test_invalid_conversation_metadata(fields):
+    with pytest.raises(ValidationError) as exc:
+        ConversationMeta.model_validate(fields)
+    assert "private" not in str(exc.value)
+
+
+@pytest.mark.parametrize(
+    ("status", "content", "result"),
+    [
+        ("completed", {"partial": True, "sequence": 1}, {"text": "unfinished"}),
+        ("running", {"content_revision": 1}, None),
+        ("running", {"partial": True, "sequence": 1}, {"text": 42}),
+        ("waiting_for_approval", {"content_revision": 1}, {"text": "private"}),
+    ],
+)
+def test_invalid_conversation_output(status, content, result):
+    event = StatusEventEnvelope(task_id="t", status=status, meta={"conversation": content}, result=result)
+    with pytest.raises(ValueError):
+        ConversationSnapshot.from_event(event)
+
+
+def test_conversation_snapshot_restore_branches_without_rewriting_history():
+    original = ConversationSnapshot(task_id="t", content_revision=1, text="First")
+    latest = ConversationSnapshot(task_id="t", content_revision=2, parent_content_revision=1, text="Second")
+    restored = original.restore(latest=latest, description="Restore first")
+    assert restored.text == "First" and latest.text == "Second"
+    assert restored.metadata.model_dump() == {
+        "content_revision": 3,
+        "parent_content_revision": 1,
+        "description": "Restore first",
+    }
+    assert ConversationSnapshot.model_validate_json(restored.model_dump_json()) == restored
+    with pytest.raises(ValidationError):
+        latest.text = "changed"
+    with pytest.raises(ValueError):
+        latest.restore(latest=original)
+    with pytest.raises(ValueError):
+        original.restore(latest=ConversationSnapshot(task_id="other", content_revision=2, text="Other"))
+    with pytest.raises(ValueError):
+        ConversationSnapshot(task_id="t", content_revision=1, parent_content_revision=2, text="Bad")
+    legacy = StatusEventEnvelope(task_id="t", status="completed", result={"text": "Legacy"})
+    assert ConversationSnapshot.from_event(legacy) is None
+    legacy.meta["conversation"] = "custom legacy field"
+    assert StatusEventEnvelope.model_validate(legacy.as_transport_dict()).meta == legacy.meta
