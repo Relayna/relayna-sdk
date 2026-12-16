@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncGenerator
+import logging
+from collections.abc import AsyncGenerator, Awaitable, Callable
+from contextlib import aclosing
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal, TypeGuard
 from unicodedata import category
@@ -19,6 +21,19 @@ class SpooltailFeedback:
     payload: dict[str, Any]
 
 
+type _Downstream = asyncio.Task[Any] | Callable[[], Awaitable[None] | None]
+
+
+async def _cancel_callback(callback: Callable[[], Awaitable[None] | None]) -> None:
+    try:
+        result = callback()
+        if result is not None:
+            await result
+    except Exception:
+        # Do not lose the original failure or expose provider details.
+        logging.getLogger(__name__).warning("Downstream cancellation callback failed")
+
+
 class _TaskFeedback:
     def __init__(self, client: SpooltailClient, topic: str | None, task_id: str) -> None:
         self._client = client
@@ -27,12 +42,88 @@ class _TaskFeedback:
         self._subscription: AsyncGenerator[Delivery] | None = None
         self._read: asyncio.Future[Delivery] | None = None
         self._closed = False
+        self._runner: asyncio.Task[Any] | None = None
+        self._downstream: dict[object, _Downstream] | None = None
 
     def require_active(self) -> None:
         if self._topic is None:
             raise RuntimeError("Spooltail feedback is disabled for this worker")
         if self._closed:
             raise RuntimeError("Spooltail feedback requires an active task attempt")
+
+    def register(self, target: _Downstream) -> Callable[[], None]:
+        targets = self._downstream
+        if targets is None:
+            raise RuntimeError("Downstream registration requires an active feedback run")
+        if isinstance(target, asyncio.Task):
+            if target is asyncio.current_task() or target is self._runner:
+                raise ValueError("Register a child task, not the current task")
+        elif not callable(target):
+            raise TypeError("Expected a task or cancellation callback")
+        key = object()
+        targets[key] = target
+
+        def detach() -> None:
+            targets.pop(key, None)
+
+        return detach
+
+    async def run[T](
+        self,
+        work: Callable[[], Awaitable[T]],
+        on_feedback: Callable[[SpooltailFeedback], Awaitable[bool]],
+        after: str | None,
+    ) -> T | None:
+        if self._runner is not None or self._subscription is not None:
+            raise RuntimeError("Only one feedback reader can run per attempt")
+        self._runner = asyncio.create_task(self._race(work, on_feedback, after))
+        try:
+            return await self._runner
+        finally:
+            self._runner = None
+
+    async def _race[T](
+        self,
+        work: Callable[[], Awaitable[T]],
+        on_feedback: Callable[[SpooltailFeedback], Awaitable[bool]],
+        after: str | None,
+    ) -> T | None:
+        async with aclosing(self.iterate(after=after)) as updates:
+            self._downstream = {}
+            completed = False
+            read = asyncio.ensure_future(anext(updates))
+            pending = None
+            try:
+                pending = asyncio.ensure_future(work())
+                while True:
+                    done, _ = await asyncio.wait((pending, read), return_when=asyncio.FIRST_COMPLETED)
+                    if read in done:
+                        try:
+                            update = read.result()
+                        except StopAsyncIteration:
+                            raise RuntimeError("Feedback stream ended while work was pending") from None
+                        if await on_feedback(update):
+                            return None
+                        if not pending.done():
+                            read = asyncio.ensure_future(anext(updates))
+                    if pending.done():
+                        result = pending.result()
+                        completed = True
+                        return result
+            finally:
+                targets, self._downstream = self._downstream, None
+                tasks: list[asyncio.Future[Any]] = [read]
+                if pending is not None:
+                    tasks.append(pending)
+                tasks.extend(target for target in targets.values() if isinstance(target, asyncio.Task))
+                for task in tasks:
+                    task.cancel()
+                if not completed:
+                    tasks.extend(
+                        asyncio.create_task(_cancel_callback(target)) for target in targets.values() if callable(target)
+                    )
+                targets.clear()
+                await asyncio.gather(*tasks, return_exceptions=True)
 
     async def history(self, *, after: str | None) -> list[SpooltailFeedback]:
         self.require_active()
@@ -94,6 +185,11 @@ class _TaskFeedback:
 
     async def close(self) -> None:
         self._closed = True
+        # A handler may have left a delegated stream running when it returned.
+        if self._runner is not None:
+            if not self._runner.cancelling():
+                self._runner.cancel()
+            await asyncio.gather(self._runner, return_exceptions=True)
         if self._read is not None:
             self._read.cancel()
             await asyncio.gather(self._read, return_exceptions=True)

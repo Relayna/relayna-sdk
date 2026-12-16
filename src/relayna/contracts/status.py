@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .aliases import normalize_event_aliases
 from .compatibility import ensure_status_event_id
-from .conversation import ConversationMeta
+from .conversation import ConversationMeta, RevisionUsage
 
 
 class StatusEventEnvelope(BaseModel):
@@ -35,6 +35,15 @@ class StatusEventEnvelope(BaseModel):
         meta = ConversationMeta.model_validate(self.meta["conversation"])
         meta.validate_event(self.status, self.result)
         return meta
+
+    @property
+    def revision_usage(self) -> RevisionUsage | None:
+        """Read optional snapshot measurements without reserving arbitrary legacy metadata."""
+        if "revision_usage" not in self.meta:
+            return None
+        usage = RevisionUsage.model_validate(self.meta["revision_usage"])
+        usage.validate_event(self.status, self.conversation)
+        return usage
 
     def as_transport_dict(self) -> dict[str, Any]:
         data = self.model_dump(mode="json", exclude_none=True)

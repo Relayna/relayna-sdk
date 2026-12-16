@@ -172,6 +172,15 @@ With a broker that supports terminal `cancelled` completion, configure a separat
 
 `POST /tasks/{task_id}/cancel` accepts an empty request body and returns HTTP 202 with `{"task_id": "..."}` after durable acceptance of the cancellation intent. It returns 404 for an unknown task and 409 if terminal status was observed before acceptance. Equivalent requests before settlement share one intent. The worker checks for intent before and during a handler, lets the handler clean up, and completes its lease with terminal `cancelled`. Read latest status to see the winning result when cancellation races normal completion. SSE also terminates on delivery of `cancelled`. Async local handlers should yield during long-running work and use `finally` for cleanup.
 
+To avoid polling during work, pass `cancel_check_seconds=None` to
+`SpooltailTaskConsumer` with a configured `cancel_topic`. Give the worker
+permission to subscribe to that topic. After checking for a queued intent,
+the worker subscribes from retained history so a request arriving during
+startup also interrupts the handler. Losing this subscription aborts the
+attempt without settling its lease. The default still checks every 0.25
+seconds. See [streaming with feedback](interactive-tasks.md#interrupt-a-stream)
+for cancelling downstream work.
+
 #### Select a cancellation mode
 
 The request accepts an optional JSON body such as `{"mode":"auto"}`. An empty body and `{"mode":"graceful"}` are equivalent. A valid mode that the service does not support returns HTTP 422. Discover opt-in modes in `GET /relayna/capabilities` under `spooltail.cancel.graceful.v1`, `spooltail.cancel.hard.v1`, and `spooltail.cancel.auto.v1`. A service advertising only `spooltail.cancel.v1` supports graceful requests.

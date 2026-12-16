@@ -577,11 +577,69 @@ async def test_conversation_example_answers_during_pending_work(tmp_path: Path) 
     assert _BROKER_BINARY is not None
     example = runpy.run_path(str(Path(__file__).parents[1] / "examples/spooltail_conversation.py"))
     async with _disposable_broker(_BROKER_BINARY, tmp_path / "journal") as endpoints:
-        partial, reply, complete = await example["demonstrate"](*endpoints)
+        partial, reply, prefix, draft, complete = await example["demonstrate"](*endpoints)
     assert partial.conversation.partial is True and partial.result == {"text": "A"}
     assert reply.message == "3 words" and reply.conversation.reply_to == "m1"
-    assert all(event.meta["interaction"]["revision"] == 0 for event in (partial, reply, complete))
-    assert complete.status == "completed"
+    assert all(event.meta["interaction"]["revision"] == 0 for event in (partial, reply, prefix, draft, complete))
+    assert prefix.conversation.sequence == 1 and prefix.result == {"text": "A Winter Walk"}
+    assert all(event.revision_usage is None for event in (partial, reply, prefix))
+    assert complete.status == "completed" and draft.status == "running"
+    assert complete.revision_usage.latency_ms >= 0
+    assert ConversationSnapshot.from_event(complete) == ConversationSnapshot.from_event(draft)
     assert ConversationSnapshot.from_event(complete) == ConversationSnapshot(
-        task_id="title", content_revision=1, text="A Winter Walk"
+        task_id="title", content_revision=1, text="A Winter Walk", usage=complete.revision_usage
     )
+
+
+@pytest.mark.skipif(not _BROKER_BINARY, reason="requires a disposable Spooltail broker with cancellation")
+@pytest.mark.asyncio
+async def test_live_stream_cancel_reaches_child_during_blocked_provider_read(tmp_path: Path) -> None:
+    native = pytest.importorskip("relayna_spooltail")
+    assert _BROKER_BINARY is not None
+    started, closed = asyncio.Event(), asyncio.Event()
+    async with (
+        asyncio.timeout(10),
+        _disposable_broker(_BROKER_BINARY, tmp_path / "journal") as endpoints,
+        native.SpooltailClient(endpoints[0], tls=False) as broker,
+    ):
+        await broker.publish("work", spooltail_task_event(TaskEnvelope(task_id="parent")))
+        await broker.publish("children", spooltail_task_event(TaskEnvelope(task_id="child")))
+
+        async def handle(task, context):
+            async def cancel_child():
+                await broker.request_cancellation("children", "child", status_topic="status", cancel_topic="cancel")
+
+            async def source():
+                context.register_downstream(cancel_child)
+                try:
+                    yield "prefix"
+                    started.set()
+                    await asyncio.Future()
+                finally:
+                    closed.set()
+
+            async def publish(chunk):
+                await context.publish_status(status="running", result={"text": chunk})
+
+            async def decide(update):
+                pytest.fail("Cancellation must remain separate from feedback")
+
+            await context.stream_with_feedback(source, on_chunk=publish, on_feedback=decide)
+
+        worker = SpooltailTaskConsumer(
+            client=broker,
+            handler=handle,
+            task_topic="work",
+            status_topic="status",
+            feedback_topic="feedback",
+            cancel_topic="cancel",
+            cancel_check_seconds=None,
+        )
+        async with asyncio.TaskGroup() as group:
+            group.create_task(worker.run_once())
+            await started.wait()
+            await broker.request_cancellation("work", "parent", status_topic="status", cancel_topic="cancel")
+
+        assert closed.is_set()
+        assert (await broker.latest("cancel", "child")).event["event_id"] == "cancel"
+        assert [row.event["status"] for row in await broker.history("status", "parent")] == ["running", "cancelled"]

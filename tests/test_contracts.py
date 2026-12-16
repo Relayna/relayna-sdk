@@ -5,6 +5,7 @@ from relayna.contracts import (
     ContractAliasConfig,
     ConversationMeta,
     ConversationSnapshot,
+    RevisionUsage,
     StatusEventEnvelope,
     TaskEnvelope,
     TerminalStatusSet,
@@ -173,3 +174,76 @@ def test_conversation_snapshot_restore_branches_without_rewriting_history():
     assert ConversationSnapshot.from_event(legacy) is None
     legacy.meta["conversation"] = "custom legacy field"
     assert StatusEventEnvelope.model_validate(legacy.as_transport_dict()).meta == legacy.meta
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        {},
+        {"latency_ms": -1},
+        {"latency_ms": True},
+        {"latency_ms": "1"},
+        {"latency_ms": 1, "input_tokens": None},
+        {"latency_ms": 1, "output_tokens": 2.0},
+        {"latency_ms": 1, "reused_segments": -1},
+        {"latency_ms": 1, "model": 4},
+        {"latency_ms": 1, "provider_response": "private"},
+        *[{"latency_ms": 1, "estimated_cost_usd": cost} for cost in (True, -1, "0", float("inf"), float("nan"))],
+    ],
+)
+def test_revision_usage_requires_known_strict_measurements(invalid):
+    with pytest.raises(ValidationError) as error:
+        RevisionUsage.model_validate(invalid)
+    assert "private" not in str(error.value)
+
+
+@pytest.mark.parametrize("status", ["running", "revising", "completed"])
+def test_revision_usage_roundtrip_and_restore(status):
+    fields = {"latency_ms": 6, "input_tokens": 0, "model": "example", "estimated_cost_usd": 0.01}
+    metadata = {"conversation": {"content_revision": 1}, "revision_usage": fields}
+    event = StatusEventEnvelope(task_id="t", status=status, meta=metadata, result={"text": "First"})
+    decoded = StatusEventEnvelope.model_validate_json(event.model_dump_json())
+    snapshot = ConversationSnapshot.from_event(decoded)
+    assert snapshot.usage == decoded.revision_usage == RevisionUsage(**fields)
+    assert snapshot.metadata.model_dump() == metadata["conversation"]
+    assert snapshot.model_dump()["usage"] == fields
+    assert ConversationSnapshot.model_validate_json(snapshot.model_dump_json()) == snapshot
+    with pytest.raises(ValidationError):
+        snapshot.usage.latency_ms = 2
+    assert snapshot.restore(latest=snapshot).usage is None
+    restored = snapshot.restore(latest=snapshot, usage=RevisionUsage(latency_ms=1, reused_segments=1))
+    assert restored.usage.model_dump() == {"latency_ms": 1, "reused_segments": 1}
+    assert restored.parent_content_revision == 1
+    assert decoded.as_transport_dict()["meta"] == metadata
+
+
+@pytest.mark.parametrize(
+    ("status", "conversation"),
+    [
+        ("running", None),
+        ("running", {"partial": True, "sequence": 0}),
+        ("feedback", {"reply_to": "m1"}),
+        *[
+            (status, {"content_revision": 1})
+            for status in (
+                "paused",
+                "waiting_for_input",
+                "waiting_for_approval",
+                "finalizing",
+                "failed",
+                "cancelled",
+                "custom",
+            )
+        ],
+    ],
+)
+def test_usage_requires_a_public_snapshot_without_changing_legacy_transport(status, conversation):
+    meta = {"revision_usage": {"latency_ms": 0}}
+    if conversation is not None:
+        meta["conversation"] = conversation
+    event = StatusEventEnvelope(task_id="t", status=status, meta=meta, result={"text": "First"})
+    assert StatusEventEnvelope.model_validate(event.as_transport_dict()).meta == meta
+    with pytest.raises(ValueError):
+        _ = event.revision_usage
+    with pytest.raises(ValueError):
+        ConversationSnapshot.from_event(event)

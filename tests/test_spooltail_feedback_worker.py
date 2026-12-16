@@ -627,3 +627,219 @@ async def test_feedback_failure_cancels_work_and_propagates(client, error):
         with pytest.raises(error or RuntimeError):
             await context.run_with_feedback(lambda: pending, on_feedback=AsyncMock(side_effect=ValueError))
     assert pending.cancelled()
+
+
+@pytest.fixture
+def context(client):
+    return SpooltailTaskContext(
+        client, "status", TaskEnvelope(task_id="task"), generation=1, max_retries=0, feedback_topic="updates"
+    )
+
+
+@pytest.mark.parametrize("blocked", ["provider", "chunk"])
+@pytest.mark.asyncio
+async def test_stream_interrupts_blocked_io_and_cancels_downstream(context, client, blocked):
+    waiting = asyncio.Event()
+    stopped = []
+    chunks = []
+    cancelled = AsyncMock()
+    detached = Mock()
+    children = []
+
+    async def subscribe(*args, **kwargs):
+        try:
+            await waiting.wait()
+            yield _delivery("edit")
+            pytest.fail("Unexpected read after edit")
+        finally:
+            stopped.append("subscription")
+
+    async def downstream():
+        try:
+            await asyncio.Future()
+        finally:
+            stopped.append("child")
+
+    async def source():
+        try:
+            children.append(asyncio.create_task(downstream()))
+            context.register_downstream(children[0])
+            context.register_downstream(cancelled)
+            context.register_downstream(detached)()
+            yield "prefix"
+            waiting.set()
+            try:
+                await asyncio.Future()
+            except asyncio.CancelledError:
+                yield "stale buffered chunk"
+        finally:
+            stopped.append("source")
+
+    async def handle(chunk):
+        chunks.append(chunk)
+        if blocked == "chunk":
+            waiting.set()
+            await asyncio.Future()
+
+    client.subscribe = Mock(side_effect=subscribe)
+    async with asyncio.timeout(2):
+        assert not await context.stream_with_feedback(
+            source, on_chunk=handle, on_feedback=AsyncMock(return_value=True), after="last"
+        )
+    assert chunks == ["prefix"]
+    client.subscribe.assert_called_once_with("updates", "task", after="last")
+    assert sorted(stopped) == ["child", "source", "subscription"]
+    assert children[0].cancelled()
+    cancelled.assert_awaited_once_with()
+    detached.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_abandoned_stream_is_drained_before_attempt_settlement(client):
+    started, closed, callback_done = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    streams = []
+
+    async def subscribe(*args, **kwargs):
+        yield _delivery("F1")
+        await asyncio.Future()
+
+    async def handle(task, context):
+        async def source():
+            try:
+                context.register_downstream(callback_done.set)
+                yield "a"
+                started.set()
+                await asyncio.Future()
+            finally:
+                closed.set()
+
+        streams.append(
+            asyncio.create_task(
+                context.stream_with_feedback(source, on_chunk=AsyncMock(), on_feedback=AsyncMock(return_value=False))
+            )
+        )
+        await started.wait()
+        await context.defer()
+
+    client.subscribe = Mock(side_effect=subscribe)
+    sys.modules["relayna_spooltail"].SettlementAction.DEFER = "defer"
+    worker = SpooltailTaskConsumer(client=client, handler=handle, feedback_topic="updates")
+    async with asyncio.timeout(2):
+        assert await worker.run_once()
+    assert streams[0].cancelled() and closed.is_set() and callback_done.is_set()
+    client.complete.assert_not_awaited()
+    assert client.settle.await_args.args[1] == "defer"
+
+
+@pytest.mark.asyncio
+async def test_stream_suspends_delivery_during_decision_and_detaches_successfully(client, context):
+    release = asyncio.Event()
+    cancel = Mock()
+    chunks = []
+
+    async def subscribe(*args, **kwargs):
+        yield _delivery("F1")
+        await asyncio.Future()
+
+    async def source():
+        context.register_downstream(cancel)
+        await release.wait()
+        yield "first"
+        yield "second"
+
+    async def decide(update):
+        release.set()
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        assert chunks == []
+        return False
+
+    async def publish(chunk):
+        chunks.append(chunk)
+
+    client.subscribe = Mock(side_effect=subscribe)
+    async with asyncio.timeout(2):
+        assert await context.stream_with_feedback(source, on_chunk=publish, on_feedback=decide)
+    assert chunks == ["first", "second"]
+    cancel.assert_not_called()
+    with pytest.raises(RuntimeError, match="active feedback run"):
+        context.register_downstream(cancel)
+
+
+@pytest.mark.asyncio
+async def test_stream_failure_cleans_up_other_targets_and_preserves_provider_error(client, context, caplog):
+    closed = asyncio.Event()
+    cancelled = AsyncMock()
+
+    async def subscribe(*args, **kwargs):
+        yield SimpleNamespace(kind="ready")
+        await asyncio.Future()
+
+    async def source():
+        try:
+            with pytest.raises(RuntimeError, match="one feedback"):
+                await context.run_with_feedback(AsyncMock(), on_feedback=AsyncMock())
+            with pytest.raises(ValueError, match="child task"):
+                context.register_downstream(asyncio.current_task())
+            with pytest.raises(TypeError):
+                context.register_downstream(42)
+            context.register_downstream(Mock(side_effect=ValueError("private")))
+            context.register_downstream(cancelled)
+            yield "first"
+        finally:
+            closed.set()
+
+    client.subscribe = Mock(side_effect=subscribe)
+    with pytest.raises(OSError, match="publish failed"):
+        await context.stream_with_feedback(
+            source, on_chunk=AsyncMock(side_effect=OSError("publish failed")), on_feedback=AsyncMock()
+        )
+    assert closed.is_set()
+    cancelled.assert_awaited_once()
+    assert "private" not in caplog.text and "cancellation callback failed" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_event_driven_cancel_uses_only_one_preflight_check_and_closes_stream(client):
+    active, closed, stopped = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def subscribe(topic, task_id):
+        assert (topic, task_id) == ("cancel", "task")
+        try:
+            yield SimpleNamespace(kind="ready")
+            yield SimpleNamespace(kind="status", data={"event_id": "other"})
+            await active.wait()
+            yield SimpleNamespace(kind="status", data={"event_id": "cancel"})
+        finally:
+            closed.set()
+
+    async def handle(task, context):
+        try:
+            active.set()
+            await asyncio.Future()
+        finally:
+            stopped.set()
+
+    client.subscribe = Mock(side_effect=subscribe)
+    worker = SpooltailTaskConsumer(client=client, handler=handle, cancel_topic="cancel", cancel_check_seconds=None)
+    async with asyncio.timeout(2):
+        assert await worker.run_once()
+    assert closed.is_set() and stopped.is_set()
+    client.latest.assert_awaited_once_with("cancel", "task")
+    assert client.complete.await_args.args[2]["status"] == "cancelled"
+
+
+@pytest.mark.asyncio
+async def test_lost_cancel_subscription_aborts_work_without_acknowledging(client):
+    async def subscribe(topic, task_id):
+        yield SimpleNamespace(kind="ready")
+
+    async def handle(task, context):
+        await asyncio.Future()
+
+    client.subscribe = Mock(side_effect=subscribe)
+    worker = SpooltailTaskConsumer(client=client, handler=handle, cancel_topic="cancel", cancel_check_seconds=None)
+    with pytest.raises(RuntimeError, match="subscription ended"):
+        await worker.run_once()
+    client.complete.assert_not_awaited()
+    client.settle.assert_not_awaited()

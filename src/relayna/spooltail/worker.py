@@ -5,6 +5,7 @@ import logging
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import aclosing
 from dataclasses import dataclass
+from hashlib import sha256
 from math import isfinite
 from typing import TYPE_CHECKING, Any, Literal
 from uuid import uuid4
@@ -17,6 +18,7 @@ from ..contracts import (
     InteractionDescriptor,
     InteractionMeta,
     InteractionRejected,
+    RevisionUsage,
     StatusEventEnvelope,
     TaskEnvelope,
 )
@@ -81,6 +83,7 @@ class SpooltailTaskContext:
         self._deferred: _Deferred | None = None
         self._interactive = False
         self._partial_cursor = (0, -1)
+        self._snapshots: dict[int, tuple[bytes, int | None, str | None, RevisionUsage | None]] = {}
         self._finalization_id: str | None = None
         self._cancellation_enabled = cancellation_enabled
         self._execution_meta: dict[str, Any] = {}
@@ -124,28 +127,59 @@ class SpooltailTaskContext:
         Return True from the callback to cancel work and discard its result. Persist
         decisions in the callback. Drain any later arrivals before sealing feedback.
         """
-        async with aclosing(self.feedback(after=after)) as updates:
-            self._interactive = True
-            pending = asyncio.ensure_future(work())
-            read = asyncio.ensure_future(anext(updates))
-            try:
-                while True:
-                    done, _ = await asyncio.wait((pending, read), return_when=asyncio.FIRST_COMPLETED)
-                    if read in done:
-                        try:
-                            update = read.result()
-                        except StopAsyncIteration:
-                            raise RuntimeError("Feedback stream ended while work was pending") from None
-                        if await on_feedback(update):
-                            return None
-                        if not pending.done():
-                            read = asyncio.ensure_future(anext(updates))
-                    if pending.done():
-                        return pending.result()
-            finally:
-                pending.cancel()
-                read.cancel()
-                await asyncio.gather(pending, read, return_exceptions=True)
+        self._feedback.require_active()
+        self._interactive = True
+        return await self._feedback.run(work, on_feedback, after)
+
+    def register_downstream(
+        self, target: asyncio.Task[Any] | Callable[[], Awaitable[None] | None]
+    ) -> Callable[[], None]:
+        """Bind a child task or cancellation callback to the current feedback run.
+
+        Call the returned function to detach. Outstanding child tasks are always
+        cancelled and joined at scope exit. Callbacks run only on interruption.
+        """
+        return self._feedback.register(target)
+
+    async def stream_with_feedback[T](
+        self,
+        source: Callable[[], AsyncGenerator[T]],
+        *,
+        on_chunk: Callable[[T], Awaitable[None]],
+        on_feedback: Callable[[SpooltailFeedback], Awaitable[bool]],
+        after: str | None = None,
+    ) -> bool:
+        """Consume a closable stream until exhaustion (True) or supersession (False).
+
+        Process one chunk at a time. An accepted control interrupts even a
+        blocked read or callback. Drain later feedback before committing.
+        """
+        resume = asyncio.Event()
+        resume.set()
+
+        async def consume() -> bool:
+            # Keep the provider's context managers in one task through aclose.
+            consumer = asyncio.current_task()
+            assert consumer is not None
+            async with aclosing(source()) as stream:
+                async for chunk in stream:
+                    # Even an already buffered source must yield to the control reader.
+                    await asyncio.sleep(0)
+                    # Some providers flush a buffered chunk while handling cancellation.
+                    if consumer.cancelling():
+                        raise asyncio.CancelledError
+                    await resume.wait()
+                    await on_chunk(chunk)
+            return True
+
+        async def decide(update: SpooltailFeedback) -> bool:
+            resume.clear()
+            if await on_feedback(update):
+                return True
+            resume.set()
+            return False
+
+        return await self.run_with_feedback(consume, on_feedback=decide, after=after) is True
 
     async def seal_feedback(self, *, after: str | None = None) -> str:
         """Close feedback admission at the last resolved ID and return the durable finalization ID.
@@ -206,6 +240,7 @@ class SpooltailTaskContext:
         status: _InteractionStatus,
         state: InteractionMeta,
         conversation: ConversationMeta | dict[str, Any] | None = None,
+        revision_usage: RevisionUsage | dict[str, Any] | None = None,
         message: str | None = None,
         result: dict[str, Any] | None = None,
     ) -> None:
@@ -216,12 +251,28 @@ class SpooltailTaskContext:
         if state.parent_task_id == self._task_id:
             raise ValueError("Child task must have a distinct ID")
         meta = {"interaction": state.model_dump(mode="json")}
-        # A new checkpoint supersedes earlier partials even before the first new chunk.
-        if state.revision > self._partial_cursor[0]:
-            self._partial_cursor = (state.revision, -1)
-        if conversation is not None:
-            content = ConversationMeta.model_validate(conversation)
+        if result is not None and (status == "waiting_for_approval" or "approve" in (state.allowed_actions or [])):
+            raise ValueError("Cannot publish a result while approval is pending")
+        content = ConversationMeta.model_validate(conversation) if conversation is not None else None
+        usage = RevisionUsage.model_validate(revision_usage) if revision_usage is not None else None
+        if usage is not None:
+            usage.validate_event(status, content)
+            meta["revision_usage"] = usage.model_dump()
+        if content is not None:
             content.validate_event(status, result)
+            if content.content_revision is not None:
+                assert result is not None
+                if state.revision < self._partial_cursor[0]:
+                    raise ValueError("Cannot publish a snapshot from a superseded revision")
+                # Remember identity without retaining another copy of every draft.
+                identity = (
+                    sha256(result["text"].encode()).digest(),
+                    content.parent_content_revision,
+                    content.description,
+                    usage,
+                )
+                if self._snapshots.setdefault(content.content_revision, identity) != identity:
+                    raise ValueError("Cannot change a published snapshot or its usage")
             if content.partial:
                 assert content.sequence is not None
                 cursor = (state.revision, content.sequence)
@@ -229,6 +280,9 @@ class SpooltailTaskContext:
                     raise ValueError("Partial sequence must increase within the current revision")
                 self._partial_cursor = cursor
             meta["conversation"] = content.model_dump()
+        # A new checkpoint supersedes earlier partials even before the first new chunk.
+        if state.revision > self._partial_cursor[0]:
+            self._partial_cursor = (state.revision, -1)
         self._interactive = True
         await self.publish_status(status=status, meta=meta, message=message, result=result)
 
@@ -264,7 +318,11 @@ class SpooltailTaskContext:
         if snapshot.task_id != self._task_id:
             raise ValueError("Snapshot belongs to another task")
         await self.publish_interaction(
-            status=status, state=state, conversation=snapshot.metadata, result={"text": snapshot.text}
+            status=status,
+            state=state,
+            conversation=snapshot.metadata,
+            revision_usage=snapshot.usage,
+            result={"text": snapshot.text},
         )
 
     async def publish_interaction_decision(
@@ -358,7 +416,7 @@ class SpooltailTaskConsumer:
         lease_ms: int = 30_000,
         idle_retry_seconds: float = 0.25,
         cancel_topic: str | None = None,
-        cancel_check_seconds: float = 0.25,
+        cancel_check_seconds: float | None = 0.25,
         cancel_grace_seconds: float = 5.0,
         feedback_topic: str | None = None,
     ) -> None:
@@ -369,7 +427,7 @@ class SpooltailTaskConsumer:
             raise ValueError("Spooltail requires distinct task and status topics")
         if cancel_topic is not None and (not cancel_topic or cancel_topic in {task_topic, status_topic}):
             raise ValueError("Spooltail requires a distinct cancellation topic")
-        if cancel_check_seconds <= 0:
+        if cancel_check_seconds is not None and cancel_check_seconds <= 0:
             raise ValueError("cancel_check_seconds must be positive")
         if not isfinite(cancel_grace_seconds) or cancel_grace_seconds <= 0:
             raise ValueError("cancel_grace_seconds must be finite and positive")
@@ -558,14 +616,24 @@ class SpooltailTaskConsumer:
         return context._deferred or context._terminal or context._default_status("completed")
 
     async def _wait_for_cancellation(self, topic: str, task_id: str) -> SpooltailCancellationMode:
-        while True:
-            record = await self._client.latest(topic, task_id)
-            if record is not None and (mode := _cancellation_mode(record.event)) is not None:
-                if mode != "hard" or self._process_profile:
-                    return mode
-                logger.warning("Spooltail task %s received hard cancellation without process support", task_id)
-                await asyncio.Future()
-            await asyncio.sleep(self._cancel_check_seconds)
+        if self._cancel_check_seconds is None:
+            # Replay also covers a cancellation between the preflight check and subscription.
+            async with aclosing(self._client.subscribe(topic, task_id)) as updates:
+                async for delivery in updates:
+                    if delivery.kind == "status" and (mode := _cancellation_mode(delivery.data)) is not None:
+                        break
+                else:
+                    raise RuntimeError("Cancellation subscription ended during work")
+        else:
+            while True:
+                record = await self._client.latest(topic, task_id)
+                if record is not None and (mode := _cancellation_mode(record.event)) is not None:
+                    break
+                await asyncio.sleep(self._cancel_check_seconds)
+        if mode == "hard" and not self._process_profile:
+            logger.warning("Spooltail task %s received hard cancellation without process support", task_id)
+            await asyncio.Future()
+        return mode
 
     async def _invoke(self, task: TaskEnvelope, context: SpooltailTaskContext) -> None:
         from relayna_spooltail import StaleLeaseError  # ty: ignore[unresolved-import]
