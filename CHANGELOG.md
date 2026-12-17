@@ -4,7 +4,17 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+## SDK 1.18.0 - 2026-12-17
+
 ### Added
+
+- Use `RelaynaService` for standard, interactive or conversational tasks
+  on either RabbitMQ with Redis or Spooltail. Existing producer and worker APIs remain available.
+- Discover the service mode and backend through `relayna.service.v1`. Follow
+  the same task history, live events and receipts on both backends.
+- Persist RabbitMQ delivery state, feedback, history and deferrals in Redis.
+  Use durable Redis storage and a separate namespace for each service.
+  The RabbitMQ path runs without the native Spooltail client.
 
 - Attach optional service measurements to public conversation snapshots
   with `RevisionUsage`. Replays and completion reuse the same measurements.

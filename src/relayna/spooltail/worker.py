@@ -7,9 +7,10 @@ from contextlib import aclosing
 from dataclasses import dataclass
 from hashlib import sha256
 from math import isfinite
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, cast
 from uuid import uuid4
 
+from .. import _portable_types as shared
 from ..contracts import (
     ConversationDescriptor,
     ConversationMeta,
@@ -64,7 +65,7 @@ class SpooltailTaskContext:
 
     def __init__(
         self,
-        client: SpooltailClient,
+        client: SpooltailClient | shared.Backend,
         status_topic: str,
         task: TaskEnvelope,
         *,
@@ -74,6 +75,7 @@ class SpooltailTaskContext:
         cancellation_enabled: bool = False,
         feedback_topic: str | None = None,
     ) -> None:
+        self._portable = False
         self._client = client
         self._status_topic = status_topic
         self._task_id = task.task_id
@@ -385,6 +387,10 @@ class SpooltailTaskContext:
         kind = event.status.lower()
         if kind in {"completed", "failed"} or (kind == "cancelled" and self._cancellation_enabled):
             self._terminal = event
+        elif self._portable:
+            await cast(shared.Backend, self._client).publish(
+                self._status_topic, event.as_transport_dict(), lease=self._lease
+            )
         else:
             await self._client.publish(self._status_topic, event.as_transport_dict())
 
@@ -406,7 +412,7 @@ class SpooltailTaskConsumer:
     def __init__(
         self,
         *,
-        client: SpooltailClient,
+        client: SpooltailClient | shared.Backend,
         handler: Callable[[TaskEnvelope, SpooltailTaskContext], Awaitable[None]] | None = None,
         profile: Callable[[TaskEnvelope, SpooltailTaskContext], Awaitable[None]] | None = None,
         task_topic: str = "relayna.tasks",
@@ -464,14 +470,35 @@ class SpooltailTaskConsumer:
         self._process_profile = isinstance(selected_handler, SpooltailProcessProfile)
         self._stop = asyncio.Event()
 
+    _portable = False
+
+    @property
+    def _actions(self) -> Any:
+        if self._portable:
+            return shared.Action
+        from relayna_spooltail import SettlementAction  # ty: ignore[unresolved-import]
+
+        return SettlementAction
+
+    @property
+    def _stale(self) -> type[Exception]:
+        if self._portable:
+            return shared.StaleLeaseError
+        from relayna_spooltail import StaleLeaseError  # ty: ignore[unresolved-import]
+
+        return StaleLeaseError
+
+    def _transient(self, exc: Exception) -> bool:
+        return (
+            isinstance(exc, shared.TransientError | shared.SubscriptionError) if self._portable else _is_transient(exc)
+        )
+
     def stop(self) -> None:
         """Finish any outstanding claim and its delivery, then stop claiming work."""
         self._stop.set()
 
     async def run_forever(self, *, claim_wait_ms: int = 0) -> None:
         """Serve until stopped. Opt in to bounded waits with a compatible broker and client."""
-        from relayna_spooltail import StaleLeaseError  # ty: ignore[unresolved-import]
-
         if type(claim_wait_ms) is not int or not 0 <= claim_wait_ms <= 30_000:
             raise ValueError("claim_wait_ms must be an integer in 0..30000")
         while not self._stop.is_set():
@@ -487,9 +514,9 @@ class SpooltailTaskConsumer:
                 if await self.run_once():
                     continue
             except Exception as exc:
-                if not isinstance(exc, StaleLeaseError) and not _is_transient(exc):
+                if not isinstance(exc, self._stale) and not self._transient(exc):
                     raise
-                logger.warning("Spooltail worker could not finish a broker operation", exc_info=True)
+                logger.warning("Worker could not finish a broker operation", exc_info=not self._portable)
             try:
                 await asyncio.wait_for(self._stop.wait(), timeout=self._idle_retry_seconds)
             except TimeoutError:
@@ -504,15 +531,21 @@ class SpooltailTaskConsumer:
         return True
 
     async def _handle_lease(self, lease: Lease) -> None:
-        from relayna_spooltail import SettlementAction  # ty: ignore[unresolved-import]
+        try:
+            await self._process_delivery(lease)
+        finally:
+            if self._portable:
+                await cast(shared.Backend, self._client).abandon(lease)
 
+    async def _process_delivery(self, lease: Lease) -> None:
+        actions = self._actions
         try:
             task = TaskEnvelope.model_validate(lease.record.event)
             if task.priority is not None:
                 raise ValueError("Spooltail does not support task priority")
         except ValueError:
             logger.warning("Dead-lettering invalid Spooltail task")
-            await self._client.settle(lease, SettlementAction.DEAD_LETTER)
+            await self._client.settle(lease, actions.DEAD_LETTER)
             return
 
         context = SpooltailTaskContext(
@@ -525,14 +558,16 @@ class SpooltailTaskConsumer:
             cancellation_enabled=self._cancel_topic is not None,
             feedback_topic=self._feedback_topic,
         )
+        context._portable = self._portable
+        context._interactive = self._portable and self._feedback_topic is not None
         context._lease = lease
         terminal = await self._process(lease, task, context)
         if isinstance(terminal, _Deferred):
-            if not hasattr(SettlementAction, "DEFER"):
+            if not hasattr(actions, "DEFER"):
                 raise RuntimeError("Deferral requires a Spooltail client with DEFER support")
-            await self._client.settle(lease, SettlementAction.DEFER, delay_ms=terminal.delay_ms)
+            await self._client.settle(lease, actions.DEFER, delay_ms=terminal.delay_ms)
         elif terminal is None:
-            await self._client.settle(lease, SettlementAction.RETRY, delay_ms=self._retry_delay_ms)
+            await self._client.settle(lease, actions.RETRY, delay_ms=self._retry_delay_ms)
         else:
             payload = terminal.as_transport_dict()
             status = terminal.status.lower()
@@ -546,7 +581,7 @@ class SpooltailTaskConsumer:
             try:
                 await self._client.complete(lease, self._status_topic, payload, **completion_options)
             except Exception as exc:
-                if not _is_transient(exc):
+                if not self._transient(exc):
                     raise
                 # An exact replay is safe even if the first request already acknowledged the lease.
                 await self._client.complete(lease, self._status_topic, payload, **completion_options)
@@ -592,15 +627,22 @@ class SpooltailTaskConsumer:
                     except _HandlerFailed as exc:
                         if self._process_profile:
                             raise _ProcessStopUnconfirmed from exc
-                        logger.warning("Spooltail task handler failed during cancellation", exc_info=True)
+                        logger.warning("Task handler failed during cancellation", exc_info=not self._portable)
                 return context._default_status("cancelled")
             await handler
         except _ProcessStopUnconfirmed:
             return context._default_status("failed", "Task process could not be confirmed stopped")
         except _HandlerFailed as exc:
+            # An admission seal may lose a race with a durable cancellation.
+            if self._portable and self._cancel_topic is not None:
+                request = await self._client.latest(self._cancel_topic, task.task_id)
+                if request is not None and _cancellation_mode(request.event) is not None:
+                    return context._default_status("cancelled")
             if context.retry_attempt < self._max_retries:
                 return None
-            logger.warning("Spooltail task %s exhausted its retries", context._task_id, exc_info=exc.__cause__)
+            logger.warning(
+                "Task %s exhausted its retries", context._task_id, exc_info=None if self._portable else exc.__cause__
+            )
             return context._default_status("failed", "Task handler failed")
         finally:
             context._lease = None
@@ -636,26 +678,29 @@ class SpooltailTaskConsumer:
         return mode
 
     async def _invoke(self, task: TaskEnvelope, context: SpooltailTaskContext) -> None:
-        from relayna_spooltail import StaleLeaseError  # ty: ignore[unresolved-import]
-
         try:
             await self._handler(task, context)
             if context._interactive and context._deferred is None and context._finalization_id is None:
                 if context._terminal is None or context._terminal.status.lower() == "completed":
                     raise RuntimeError("Seal feedback before completing an interactive task")
-        except (_ProcessStopUnconfirmed, StaleLeaseError):
+        except (_ProcessStopUnconfirmed, self._stale):
             raise
         except Exception as exc:
-            if _is_transient(exc):
+            if self._transient(exc):
                 raise
             raise _HandlerFailed from exc
 
     async def _renew(self, lease: Lease) -> None:
-        from relayna_spooltail import SettlementAction  # ty: ignore[unresolved-import]
-
+        actions = self._actions
         while True:
             await asyncio.sleep(self._lease_ms / 3000)
-            await self._client.settle(lease, SettlementAction.RENEW, delay_ms=self._lease_ms)
+            await self._client.settle(lease, actions.RENEW, delay_ms=self._lease_ms)
+
+
+class _PortableConsumer(SpooltailTaskConsumer):
+    """Use the shared backend protocol while preserving native clients for legacy consumers."""
+
+    _portable = True
 
 
 class _HandlerFailed(Exception):

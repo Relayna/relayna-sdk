@@ -20,6 +20,30 @@ jobs:
       fail-fast: false
       matrix:
         python-version: ["3.13", "3.14"]
+    services:
+      rabbitmq:
+        image: rabbitmq:4.4-alpine
+        ports:
+          - 5672:5672
+        options: >-
+          --health-cmd "rabbitmq-diagnostics -q check_port_connectivity"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 3s --health-timeout 3s --health-retries 10
+      spooltail:
+        image: ghcr.io/relayna/relayna-spooltail:0.0.8
+        env:
+          SPOOLTAIL_GRPC_LISTEN: 0.0.0.0:7443
+          SPOOLTAIL_GRPC_TLS: "off"
+          SPOOLTAIL_LISTEN: 0.0.0.0:7474
+        ports:
+          - 7443:7443
+          - 7474:7474
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -46,7 +70,18 @@ jobs:
       - name: Run SDK typecheck
         run: make typecheck
 
-      - name: Run SDK unit tests and enforce coverage
+      - name: Install the pinned Spooltail client for live tests
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .venv/bin/relayna-install-spooltail
+
+      - name: Run SDK unit and service tests and enforce coverage
+        env:
+          UV_NO_SYNC: "true"
+          RELAYNA_TEST_AMQP_URL: amqp://127.0.0.1:5672/
+          RELAYNA_TEST_REDIS_URL: redis://127.0.0.1:6379/0
+          RELAYNA_TEST_SPOOLTAIL_TARGET: 127.0.0.1:7443
+          RELAYNA_TEST_SPOOLTAIL_WS_URL: ws://127.0.0.1:7474/ws
         run: make coverage
 
       - name: Upload SDK coverage report
@@ -115,8 +150,10 @@ jobs:
         env:
           SPOOLTAIL_GRPC_LISTEN: 0.0.0.0:7443
           SPOOLTAIL_GRPC_TLS: "off"
+          SPOOLTAIL_LISTEN: 0.0.0.0:7474
         ports:
           - 7443:7443
+          - 7474:7474
     steps:
       - uses: actions/checkout@v4
         with:
@@ -140,6 +177,14 @@ jobs:
         env:
           RELAYNA_TEST_QUICKSTARTS: "1"
         run: .venv/bin/python -I -m pytest -q tests/test_quickstarts_live.py
+
+      - name: Check portable services against the installed wheel
+        env:
+          RELAYNA_TEST_AMQP_URL: amqp://127.0.0.1:5672/
+          RELAYNA_TEST_REDIS_URL: redis://127.0.0.1:6379/0
+          RELAYNA_TEST_SPOOLTAIL_TARGET: 127.0.0.1:7443
+          RELAYNA_TEST_SPOOLTAIL_WS_URL: ws://127.0.0.1:7474/ws
+        run: .venv/bin/python -I -m pytest -q tests/test_portable.py tests/test_rabbit_portable_live.py
 
   security:
     name: security hardening

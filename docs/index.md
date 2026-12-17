@@ -58,6 +58,7 @@ worker's status topic.
 
 | Goal | Where to start |
 | --- | --- |
+| Run one handler on either backend | [Portable services preview](portable-services.md) · [HTTP API v1](portable-api.md) |
 | Connect a worker to FastAPI | [RabbitMQ integration](getting-started.md) · [Spooltail integration](spooltail.md) |
 | Verify a real status response | [Orders service test](getting-started.md#end-to-end-service-example) · [Live backend checks](development.md#verify-both-quickstarts) |
 | Find a class or route | [Python modules](components.md) · [RabbitMQ routes](getting-started.md#fastapi-route-surface) · [Spooltail HTTP tasks](spooltail.md#submit-tasks-over-http) |

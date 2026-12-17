@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from fastapi import APIRouter, HTTPException
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
 
+from .. import _portable_types as shared
 from ..api.capabilities_routes import STATUS_CAPABILITY_ROUTE_IDS, relayna_version
 from ..api.schemas import AliasConfigSummary, CapabilityDocument, CapabilityServiceMetadata
 from ..api.status_routes import _create_status_router
@@ -212,7 +213,9 @@ def create_spooltail_status_router(
 
 
 class _SpooltailStatusSource:
-    def __init__(self, get_client: Callable[[], SpooltailClient], topic: str) -> None:
+    _portable = False
+
+    def __init__(self, get_client: Callable[[], SpooltailClient | shared.Backend], topic: str) -> None:
         self._get_client = get_client
         self._topic = topic
 
@@ -221,7 +224,12 @@ class _SpooltailStatusSource:
         return record.event if record is not None else None
 
     async def stream(self, task_id: str, *, last_event_id: str | None = None) -> AsyncIterator[bytes]:
-        from relayna_spooltail import CursorGapError, SubscriptionError  # ty: ignore[unresolved-import]
+        if self._portable:
+            gap, failure = shared.CursorGapError, shared.SubscriptionError
+        else:
+            from relayna_spooltail import CursorGapError, SubscriptionError  # ty: ignore[unresolved-import]
+
+            gap, failure = CursorGapError, SubscriptionError
 
         subscription = self._get_client().subscribe(self._topic, task_id, after=last_event_id)
         try:
@@ -243,7 +251,8 @@ class _SpooltailStatusSource:
                     if delivery is None:
                         return
                     yield _sse_event(delivery.data, event_type=delivery.kind)
-        except CursorGapError as exc:
+        except gap as exc:
             yield _sse_event({"earliest_event_id": exc.earliest_event_id}, event_type="gap")
-        except SubscriptionError as exc:
-            yield _sse_event({"error": str(exc)}, event_type="error")
+        except (failure, shared.TransientError) as exc:
+            message = "Subscription unavailable" if self._portable else str(exc)
+            yield _sse_event({"error": message}, event_type="error")
