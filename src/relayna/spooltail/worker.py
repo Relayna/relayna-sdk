@@ -3,11 +3,19 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import AsyncGenerator, Awaitable, Callable
+from dataclasses import dataclass
 from math import isfinite
 from typing import TYPE_CHECKING, Any, Literal
 from uuid import uuid4
 
-from ..contracts import StatusEventEnvelope, TaskEnvelope
+from ..contracts import (
+    InteractionCommand,
+    InteractionDescriptor,
+    InteractionMeta,
+    InteractionRejected,
+    StatusEventEnvelope,
+    TaskEnvelope,
+)
 from ._feedback import SpooltailFeedback, _feedback_outcome_meta, _TaskFeedback
 from ._process import _PROCESS_STATUS_META, SpooltailProcessProfile, _ProcessStopUnconfirmed
 from ._rpc import _is_transient
@@ -26,6 +34,11 @@ class _SpooltailStatusEvent(StatusEventEnvelope):
     attempt_id: str
 
 
+@dataclass(frozen=True)
+class _Deferred:
+    delay_ms: int
+
+
 class SpooltailTaskContext:
     """Context for a leased task. Terminal status is committed after the handler returns."""
 
@@ -37,6 +50,7 @@ class SpooltailTaskContext:
         *,
         generation: int,
         max_retries: int,
+        deferrals: int = 0,
         cancellation_enabled: bool = False,
         feedback_topic: str | None = None,
     ) -> None:
@@ -46,6 +60,8 @@ class SpooltailTaskContext:
         self._service = task.service
         self._terminal: StatusEventEnvelope | None = None
         self._lease: Lease | None = None
+        self._deferred: _Deferred | None = None
+        self._interactive = False
         self._finalization_id: str | None = None
         self._cancellation_enabled = cancellation_enabled
         self._execution_meta: dict[str, Any] = {}
@@ -54,9 +70,20 @@ class SpooltailTaskContext:
         self.attempt_id = uuid4().hex
         self.correlation_id = task.correlation_id or task.task_id
         self.redelivered = generation > 1
-        # Explicit retries advance the generation twice, while lease expiry advances it once.
-        self.retry_attempt = (generation - 1) // 2
+        # Retries and voluntary deferrals advance generation twice, lease expiry once.
+        self.deferrals = deferrals
+        self.retry_attempt = max(0, (generation - 1) // 2 - deferrals)
         self.max_retries = max_retries
+
+    async def defer(self, *, delay_ms: int = 1000) -> None:
+        """Request another claim after a delay. Persist a checkpoint first and return immediately."""
+        if type(delay_ms) is not int or not 1 <= delay_ms <= 3_600_000:
+            raise ValueError("delay_ms must be an integer in 1..3600000")
+        if self._lease is None:
+            raise RuntimeError("Deferral requires an active work lease")
+        if self._deferred is not None or self._terminal is not None or self._finalization_id is not None:
+            raise RuntimeError("Cannot defer a deferred, terminal or sealed task")
+        self._deferred = _Deferred(delay_ms)
 
     async def feedback_history(self, *, after: str | None = None) -> list[SpooltailFeedback]:
         """Read one retained feedback page for the active attempt after an exclusive cursor."""
@@ -72,6 +99,8 @@ class SpooltailTaskContext:
         Pass None when no feedback has been resolved. If the native client raises
         FeedbackPendingError, resolve the newer feedback before retrying.
         """
+        if self._deferred is not None:
+            raise RuntimeError("Cannot seal a deferred task")
         finalization_id = await self._feedback.seal(self._lease, self._status_topic, after=after)
         self._finalization_id = finalization_id
         return finalization_id
@@ -90,6 +119,71 @@ class SpooltailTaskContext:
             status="feedback", meta=_feedback_outcome_meta(feedback_id, disposition, revision=revision, reason=reason)
         )
 
+    def _check_interaction_scope(self, update: SpooltailFeedback) -> None:
+        self._feedback.require_active()
+        if update.task_id != self._task_id or update.feedback_id != update.payload.get("interaction_id"):
+            raise InteractionRejected("interaction_mismatch")
+        self._interactive = True
+
+    def validate_interaction(
+        self, update: SpooltailFeedback, *, descriptor: InteractionDescriptor, state: InteractionMeta
+    ) -> InteractionCommand:
+        """Revalidate a retained update against the task and its current checkpoint."""
+        self._check_interaction_scope(update)
+        try:
+            command = InteractionCommand.model_validate(update.payload)
+            descriptor.validate_command(command)
+        except ValueError:
+            raise InteractionRejected("invalid_command") from None
+        state.check_reply(command)
+        return command
+
+    async def publish_interaction(
+        self,
+        *,
+        status: Literal[
+            "running",
+            "waiting_for_input",
+            "waiting_for_approval",
+            "paused",
+            "revising",
+            "feedback",
+            "finalizing",
+            "completed",
+            "failed",
+            "cancelled",
+        ],
+        state: InteractionMeta,
+        result: dict[str, Any] | None = None,
+    ) -> None:
+        """Publish the public state or question on the existing task status feed."""
+        self._feedback.require_active()
+        if status == "feedback" and not (state.interaction_id and state.action and state.disposition):
+            raise ValueError("Interaction feedback requires an ID, action and disposition")
+        if state.parent_task_id == self._task_id:
+            raise ValueError("Child task must have a distinct ID")
+        self._interactive = True
+        await self.publish_status(status=status, meta={"interaction": state.model_dump(mode="json")}, result=result)
+
+    async def publish_interaction_decision(
+        self,
+        update: SpooltailFeedback,
+        *,
+        disposition: Literal["applied", "rejected"],
+        revision: int,
+        reason: str | None = None,
+    ) -> None:
+        """Report the resulting revision, unchanged on rejection, without echoing the input."""
+        self._check_interaction_scope(update)
+        state = InteractionMeta(
+            revision=revision,
+            interaction_id=update.feedback_id,
+            action=update.payload["action"],
+            disposition=disposition,
+            reason=reason,
+        )
+        await self.publish_interaction(status="feedback", state=state)
+
     async def publish_status(
         self,
         event: StatusEventEnvelope | None = None,
@@ -101,6 +195,8 @@ class SpooltailTaskContext:
         event_id: str | None = None,
         service: str | None = None,
     ) -> None:
+        if self._deferred is not None:
+            raise RuntimeError("Cannot publish status after deferring a task")
         if (event is None) == (status is None):
             raise ValueError("Pass either a StatusEventEnvelope or status keyword fields")
         if event is None:
@@ -264,13 +360,18 @@ class SpooltailTaskConsumer:
             self._status_topic,
             task,
             generation=lease.generation,
+            deferrals=getattr(lease, "deferrals", 0),
             max_retries=self._max_retries,
             cancellation_enabled=self._cancel_topic is not None,
             feedback_topic=self._feedback_topic,
         )
         context._lease = lease
         terminal = await self._process(lease, task, context)
-        if terminal is None:
+        if isinstance(terminal, _Deferred):
+            if not hasattr(SettlementAction, "DEFER"):
+                raise RuntimeError("Deferral requires a Spooltail client with DEFER support")
+            await self._client.settle(lease, SettlementAction.DEFER, delay_ms=terminal.delay_ms)
+        elif terminal is None:
             await self._client.settle(lease, SettlementAction.RETRY, delay_ms=self._retry_delay_ms)
         else:
             payload = terminal.as_transport_dict()
@@ -292,7 +393,7 @@ class SpooltailTaskConsumer:
 
     async def _process(
         self, lease: Lease, task: TaskEnvelope, context: SpooltailTaskContext
-    ) -> StatusEventEnvelope | None:
+    ) -> StatusEventEnvelope | _Deferred | None:
         if self._process_profile and context.redelivered:
             last_status = await self._client.latest(self._status_topic, task.task_id)
             meta = last_status.event.get("meta") if last_status is not None else None
@@ -342,6 +443,7 @@ class SpooltailTaskConsumer:
             logger.warning("Spooltail task %s exhausted its retries", context._task_id, exc_info=exc.__cause__)
             return context._default_status("failed", "Task handler failed")
         finally:
+            context._lease = None
             context._process_cancellation = None
             for pending in active:
                 if not pending.done():
@@ -351,7 +453,7 @@ class SpooltailTaskConsumer:
             finally:
                 await asyncio.gather(*active, return_exceptions=True)
 
-        return context._terminal or context._default_status("completed")
+        return context._deferred or context._terminal or context._default_status("completed")
 
     async def _wait_for_cancellation(self, topic: str, task_id: str) -> SpooltailCancellationMode:
         while True:
@@ -368,6 +470,9 @@ class SpooltailTaskConsumer:
 
         try:
             await self._handler(task, context)
+            if context._interactive and context._deferred is None and context._finalization_id is None:
+                if context._terminal is None or context._terminal.status.lower() == "completed":
+                    raise RuntimeError("Seal feedback before completing an interactive task")
         except (_ProcessStopUnconfirmed, StaleLeaseError):
             raise
         except Exception as exc:

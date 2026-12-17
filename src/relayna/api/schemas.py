@@ -2,9 +2,9 @@ from __future__ import annotations
 
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, SerializerFunctionWrapHandler, model_serializer
 
-from ..contracts import ActionSchema
+from ..contracts import ActionSchema, InteractionDescriptor
 
 
 class StageSummaryResponse(BaseModel):
@@ -64,6 +64,15 @@ class CapabilityDocument(BaseModel):
     supported_routes: list[str] = Field(default_factory=list)
     feature_flags: list[str] = Field(default_factory=list)
     service_metadata: CapabilityServiceMetadata
+    interaction: InteractionDescriptor | None = None
+
+    @model_serializer(mode="wrap")
+    def _wire_document(self, serialize: SerializerFunctionWrapHandler):
+        # The legacy document has no interaction key, including for RabbitMQ.
+        document = serialize(self)
+        if self.interaction is None:
+            document.pop("interaction", None)
+        return document
 
 
 __all__ = [

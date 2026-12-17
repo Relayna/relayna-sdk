@@ -42,6 +42,7 @@ nav:
   - Build a service:
       - RabbitMQ integration: getting-started.md
       - Spooltail integration: spooltail.md
+      - Interactive tasks: interactive-tasks.md
       - Workflow topology: workflow-topology-plan.md
       - Components: components.md
   - Operate and monitor:

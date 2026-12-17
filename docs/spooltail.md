@@ -203,6 +203,11 @@ worker = SpooltailTaskConsumer(
 )
 ```
 
+### Interactive tasks
+
+For service discovery, authorized HTTP commands and workers that release a
+lease while waiting for a reply, see [Interactive tasks](interactive-tasks.md).
+
 ### Send live feedback
 
 Install `relayna[spooltail]` and run a broker that supports `send_control`, such as Spooltail 0.0.7. Add a distinct `feedback_topic` to your worker and to `create_spooltail_status_router`. Configure the router with the broker's `spooltail_ws_url` and an async `authorize_feedback(websocket, task_id)` callback. The callback must authenticate the caller and verify access to the configured service and task in the caller's tenant. Enable the gateway only for services whose workers handle feedback.
