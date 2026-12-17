@@ -40,6 +40,8 @@ nav:
       - RabbitMQ + Redis: quickstart-rabbitmq.md
       - Spooltail: quickstart-spooltail.md
   - Build a service:
+      - Portable services (preview): portable-services.md
+      - Portable HTTP API v1: portable-api.md
       - RabbitMQ integration: getting-started.md
       - Spooltail integration: spooltail.md
       - Interactive tasks: interactive-tasks.md

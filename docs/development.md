@@ -17,6 +17,28 @@ uv sync --locked --extra dev
 uv run --extra dev pytest -q
 ```
 
+## Verify portable services
+
+Use disposable RabbitMQ, standalone Redis and Spooltail with both gRPC and
+WebSocket listeners. Set all four variables below to the corresponding
+private test endpoints. Use the same checkout as the service under test.
+After `make sync`, install the pinned native client with
+`.venv/bin/relayna-install-spooltail` and keep it installed for coverage.
+
+```bash
+export RELAYNA_TEST_AMQP_URL="$RABBITMQ_URL"
+export RELAYNA_TEST_REDIS_URL="$REDIS_URL"
+export RELAYNA_TEST_SPOOLTAIL_TARGET="$SPOOLTAIL_TARGET"
+export RELAYNA_TEST_SPOOLTAIL_WS_URL="$SPOOLTAIL_WS_URL"
+.venv/bin/python -m pytest -q tests/test_portable.py tests/test_rabbit_portable_live.py
+UV_NO_SYNC=1 make coverage
+```
+
+CI exercises the source and installed wheel. The same handlers test each
+mode on both backends, including replay, authorization, redelivery and
+cancellation. Without test endpoints, live tests skip and coverage can fall
+below the repository threshold. Discard the test stores after the suite.
+
 ## Verify both quickstarts
 
 The CI quickstart job runs each example twice against the same disposable

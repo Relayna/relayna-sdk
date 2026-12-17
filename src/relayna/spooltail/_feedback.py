@@ -9,7 +9,9 @@ from typing import TYPE_CHECKING, Any, Literal, TypeGuard
 from unicodedata import category
 
 if TYPE_CHECKING:
-    from relayna_spooltail import Delivery, Lease, SpooltailClient  # ty: ignore[unresolved-import]
+    from relayna_spooltail import Lease, SpooltailClient  # ty: ignore[unresolved-import]
+
+    from .._portable_types import Backend, Delivery
 
 
 @dataclass(frozen=True, slots=True)
@@ -35,7 +37,7 @@ async def _cancel_callback(callback: Callable[[], Awaitable[None] | None]) -> No
 
 
 class _TaskFeedback:
-    def __init__(self, client: SpooltailClient, topic: str | None, task_id: str) -> None:
+    def __init__(self, client: SpooltailClient | Backend, topic: str | None, task_id: str) -> None:
         self._client = client
         self._topic = topic
         self._task_id = task_id

@@ -1,5 +1,8 @@
 # Interactive tasks on Spooltail
 
+For the backend-independent preview, see [portable services](portable-services.md).
+This guide covers direct use of the native router and worker.
+
 An interactive worker can ask a question, release its lease and resume when
 a user replies. The HTTP caller gets a durable receipt first. The worker
 publishes its decision later on the task's existing status feed.
