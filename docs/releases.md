@@ -5,6 +5,15 @@ examples, use the tagged checkout in the [RabbitMQ](quickstart-rabbitmq.md)
 or [Spooltail](quickstart-spooltail.md) guide. You only need one installation
 path per environment.
 
+## SDK 1.18.0 source build
+
+[Portable services](portable-services.md) let you choose the worker mode
+independently of the transport. Existing applications can keep using the
+previous APIs. Check the [discovery flags](portable-api.md) before offering
+feedback or restore controls. To wait without holding a lease on Spooltail,
+use the matching broker and client from the 0.1.0 source tree. The pinned
+installer still targets 0.0.8 for compatibility with existing applications.
+
 ## Install a release
 
 Use Python 3.13 or later, an authenticated GitHub CLI with access to

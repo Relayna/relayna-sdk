@@ -23,7 +23,7 @@ The examples use **SDK 1.17.0** and Python 3.14. The SDK requires Python
 single-node preview without replication or failover.
 [Compare capabilities](docs/spooltail.md#capability-differences).
 
-**Development preview** — [Build a portable service](docs/portable-services.md)
+**SDK 1.18.0 source build** — [Build a portable service](docs/portable-services.md)
 with one standard, interactive or conversational handler on either backend.
 See the [HTTP API and discovery contract](docs/portable-api.md).
 

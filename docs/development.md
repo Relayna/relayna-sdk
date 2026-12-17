@@ -113,7 +113,7 @@ Set the version in `pyproject.toml`, refresh `uv.lock`, and add a
 After merging the release changes, preview that revision on the default branch.
 
 ```sh
-gh workflow run release.yml -f release_tag=sdk-v1.17.0
+gh workflow run release.yml -f release_tag=sdk-v1.18.0
 ```
 
 The preview produces a downloadable workflow artifact. To publish the

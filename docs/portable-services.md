@@ -2,8 +2,8 @@
 
 Use `RelaynaService` to run one Python handler on RabbitMQ with Redis or
 Spooltail. The service owns its worker and FastAPI routes. A producer can
-also submit tasks without running a worker. This preview requires a build
-from the development branch. The published 1.17.0 wheel predates this API.
+also submit tasks without running a worker. Use SDK 1.18.0 from this checkout.
+The published 1.17.0 wheel predates this API.
 
 | Mode | Initial input | Later input | Typical result |
 | --- | --- | --- | --- |
@@ -38,7 +38,11 @@ It validates the selected configuration before opening connections.
   isolated, trusted network. Use `spooltail_tls=True` and a `wss` URL for
   TLS-enabled listeners. The pinned 0.0.8 pair supports ordinary work,
   cancellation and feedback. Deferral requires a broker and client with
-  `DEFER` and `Lease.deferrals`, such as the 0.0.9 pair.
+  `DEFER` and `Lease.deferrals`. Build both from Spooltail 0.1.0.
+  The published 0.0.9 artifacts predate this feature. In a Spooltail
+  source checkout, run `uv build --wheel python` and install the resulting
+  wheel in the service environment instead of the pinned client. Back up
+  existing broker volumes offline before upgrading.
 
 ## Submit and process a standard task
 
