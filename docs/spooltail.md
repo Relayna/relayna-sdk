@@ -153,7 +153,7 @@ app.include_router(create_spooltail_status_router(get_client=lambda: app.state.s
 
 `GET /status/{task_id}` returns `{"task_id": ..., "event": ...}`. It returns 404 until a status event is recorded. `GET /history/{task_id}?after=<event_id>` returns one broker page in append order as `{"task_id": ..., "count": ..., "events": [...]}`. Omit `after` to start at the first retained event. Request the next page using the last event ID until a page is empty. An unavailable cursor returns HTTP 410 with `{"detail":{"earliest_event_id": ...}}`. The RabbitMQ stream-based `/history` route uses stream offsets.
 
-`GET /events/{task_id}` accepts `Last-Event-ID` for exclusive SSE replay. The stream ends when it delivers `completed`, `failed`, or `cancelled`. Close the SSE connection after a terminal event or a `gap` event. After a gap, read latest status or restart replay with no cursor. The SDK assigns each worker claim an opaque `attempt_id` and includes it in that attempt's progress and terminal events.
+`GET /events/{task_id}` accepts `Last-Event-ID` for exclusive SSE replay. Ignore the initial `ready` control frame and the comment sent every 15 seconds during idle periods. Neither advances the event cursor. Set proxy idle timeouts above this interval. The stream ends when it delivers `completed`, `failed`, or `cancelled`. Close the SSE connection after a terminal event or a `gap` event. After a gap, read latest status or restart replay with no cursor. The SDK assigns each worker claim an opaque `attempt_id` and includes it in that attempt's progress and terminal events.
 
 `GET /relayna/broker` reports the broker's process-local `payload_reads` and `recovered_frames` counters. A configured `SPOOLTAIL_BROKER_VERSION` supplies an optional display label. The native API does not identify its broker version.
 
@@ -171,6 +171,15 @@ Pass `task_topic` and `service` to `create_spooltail_status_router` to enable `P
 With a broker that supports terminal `cancelled` completion, configure a separate `cancel_topic` on both the SDK router and every worker. The reference service reads it from `RELAYNA_CANCEL_TOPIC`. Keep it distinct from the work and status topics.
 
 `POST /tasks/{task_id}/cancel` accepts an empty request body and returns HTTP 202 with `{"task_id": "..."}` after durable acceptance of the cancellation intent. It returns 404 for an unknown task and 409 if terminal status was observed before acceptance. Equivalent requests before settlement share one intent. The worker checks for intent before and during a handler, lets the handler clean up, and completes its lease with terminal `cancelled`. Read latest status to see the winning result when cancellation races normal completion. SSE also terminates on delivery of `cancelled`. Async local handlers should yield during long-running work and use `finally` for cleanup.
+
+To avoid polling during work, pass `cancel_check_seconds=None` to
+`SpooltailTaskConsumer` with a configured `cancel_topic`. Give the worker
+permission to subscribe to that topic. After checking for a queued intent,
+the worker subscribes from retained history so a request arriving during
+startup also interrupts the handler. Losing this subscription aborts the
+attempt without settling its lease. The default still checks every 0.25
+seconds. See [streaming with feedback](interactive-tasks.md#interrupt-a-stream)
+for cancelling downstream work.
 
 #### Select a cancellation mode
 

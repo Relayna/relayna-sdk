@@ -76,6 +76,33 @@ class ConversationMeta(_Contract):
             raise ValueError("Cannot complete a partial result")
 
 
+class RevisionUsage(_Contract):
+    """Service-reported rendering measurements for one complete public version."""
+
+    model_config = ConfigDict(frozen=True, allow_inf_nan=False, revalidate_instances="always")
+
+    latency_ms: int = Field(ge=0)
+    input_tokens: int | None = Field(default=None, ge=0)
+    output_tokens: int | None = Field(default=None, ge=0)
+    estimated_cost_usd: float | None = Field(default=None, ge=0)
+    model: str | None = None
+    reused_segments: int | None = Field(default=None, ge=0)
+
+    @model_validator(mode="after")
+    def check_fields(self) -> Self:
+        if any(getattr(self, key) is None for key in self.model_fields_set):
+            raise ValueError("Omit unknown revision measurements")
+        return self
+
+    def validate_event(self, status: str, conversation: ConversationMeta | None) -> None:
+        if (
+            status not in ("running", "revising", "completed")
+            or not conversation
+            or conversation.content_revision is None
+        ):
+            raise ValueError("Revision usage requires a complete public snapshot")
+
+
 class ConversationSnapshot(BaseModel):
     """One complete, immutable text result from a task's published history."""
 
@@ -86,6 +113,7 @@ class ConversationSnapshot(BaseModel):
     text: str
     parent_content_revision: int | None = Field(default=None, ge=1)
     description: str | None = Field(default=None, max_length=256)
+    usage: RevisionUsage | None = None
 
     @model_validator(mode="after")
     def check_parent(self) -> Self:
@@ -95,11 +123,12 @@ class ConversationSnapshot(BaseModel):
 
     @property
     def metadata(self) -> ConversationMeta:
-        return ConversationMeta.model_validate(self.model_dump(exclude={"task_id", "text"}, exclude_none=True))
+        return ConversationMeta.model_validate(self.model_dump(exclude={"task_id", "text", "usage"}, exclude_none=True))
 
     @classmethod
     def from_event(cls, event: StatusEventEnvelope) -> Self | None:
         """Read a published snapshot, skipping partials, replies and legacy events."""
+        usage = event.revision_usage
         meta = event.conversation
         if meta is None or meta.content_revision is None:
             return None
@@ -110,9 +139,12 @@ class ConversationSnapshot(BaseModel):
             text=event.result["text"],
             parent_content_revision=meta.parent_content_revision,
             description=meta.description,
+            usage=usage,
         )
 
-    def restore(self, *, latest: ConversationSnapshot, description: str | None = None) -> Self:
+    def restore(
+        self, *, latest: ConversationSnapshot, description: str | None = None, usage: RevisionUsage | None = None
+    ) -> Self:
         """Branch from this snapshot using the task's highest committed number."""
         if self.task_id != latest.task_id or self.content_revision > latest.content_revision:
             raise ValueError("Restore requires the latest snapshot of the same task")
@@ -122,4 +154,5 @@ class ConversationSnapshot(BaseModel):
             parent_content_revision=self.content_revision,
             text=self.text,
             description=description,
+            usage=usage,
         )

@@ -198,8 +198,9 @@ sealing enabled and the matching native Python client installed. Run
 `uv run --no-sync python examples/spooltail_conversation.py`. The example
 uses an in-process HTTP client and separate disposable topics. It sends
 “How many words?” during formatting. Expect a partial title, a reply of
-`3 words` and a completed title of `A Winter Walk`. The interaction revision
-stays at zero throughout.
+`3 words` and a completed title of `A Winter Walk`. The published draft and
+completion share content revision 1 and its rendering time. The interaction
+revision stays at zero throughout.
 
 ### Advertise support
 
@@ -302,6 +303,55 @@ The reply text travels in `event.message`. The associated command ID is in
 conversation={"reply_to": ...})` to reannounce a persisted reply. Keep
 user inputs, prompts and provider output out of metadata.
 
+### Interrupt a stream
+
+Use `stream_with_feedback` for a provider that yields chunks. Supply a
+zero-argument async generator and a callback that processes one chunk at a
+time. The feedback callback follows the same rules as `run_with_feedback`.
+This example assumes the provider yields text deltas and the service has
+already checked that it may publish them.
+
+```python
+async def render(context, provider, state, cursor, resolve):
+    prefix, sequence = "", -1  # Fresh interaction revision
+
+    async def source():
+        async with provider.open_stream() as response:
+            async for delta in response:
+                yield delta
+
+    async def publish(delta):
+        nonlocal prefix, sequence
+        prefix += delta
+        sequence += 1
+        await context.publish_partial(state=state, text=prefix, sequence=sequence)
+
+    finished = await context.stream_with_feedback(
+        source, on_chunk=publish, on_feedback=resolve, after=cursor
+    )
+    return prefix if finished else None
+```
+
+An accepted edit interrupts a blocked provider read or chunk callback.
+The helper closes the generator and returns `False`. Discard the superseded
+prefix and resume from the new checkpoint. A read-only question can return
+`False` from `resolve` to keep consuming. Normal exhaustion returns `True`.
+Drain later arrivals before committing the result. Cancellation propagates
+to the caller, and the worker closes abandoned streams at attempt exit.
+
+Inside either feedback helper, call `context.register_downstream(child_task)`
+for a local `asyncio.Task`. The helper cancels and awaits any registered
+tasks still running at exit. To cancel a remote child, register a
+zero-argument function that requests cancellation using an authorized
+client, for example `context.register_downstream(lambda: cancel_child(child_id))`.
+The helper calls these functions only on interruption or failure and awaits
+async callbacks. Each registration returns a function that detaches it.
+
+Use cooperative async I/O, keep cleanup bounded and make remote cancellation
+idempotent. Callback failures produce a warning. Persist child IDs and
+reconcile their status after a crash or uncertain cancellation. Closing a
+local connection alone cannot guarantee a remote job stopped.
+
 ### Publish and restore snapshots
 
 ```python
@@ -345,6 +395,42 @@ Readers can use `event.conversation` on a `StatusEventEnvelope` for typed
 metadata or `ConversationSnapshot.from_event(event)` to select complete
 snapshots from history or SSE. Deduplicate by task and content number.
 The service's durable store remains authoritative if history is truncated.
+
+### Report measurements once per version
+
+Attach a frozen `RevisionUsage` when the service has measured the elapsed
+rendering time for a complete, public version. Measure from the start of
+that render with a monotonic clock. Omit unavailable fields and retain
+measured zeros.
+
+```python
+from relayna.contracts import ConversationSnapshot, RevisionUsage
+
+usage = RevisionUsage(latency_ms=182, input_tokens=47, output_tokens=16, reused_segments=2)
+snapshot = ConversationSnapshot(
+    task_id=task.task_id, content_revision=2, parent_content_revision=1,
+    text=prefix, usage=usage,
+)
+# Persist snapshot and usage together before publication.
+await context.publish_snapshot(state=state, snapshot=snapshot, status="revising")
+```
+
+The helper writes `meta.revision_usage` alongside `meta.conversation` only
+on `running`, `revising` or `completed` snapshots. The lower-level
+`publish_interaction` accepts `revision_usage=usage` with the same restrictions.
+Keep gated drafts private until approval. Include only public model IDs,
+provider-reported counts and a finite, nonnegative `estimated_cost_usd`
+when rates are configured. Service estimates are separate from Gateway
+request charges. Keep prompts, provider responses and credentials out of
+measurements.
+
+Read `event.revision_usage` or `ConversationSnapshot.from_event(event).usage`
+on complete snapshots. Both are optional. Persist and replay the same
+snapshot on completion and redelivery. The worker checks snapshot identity
+within an attempt. Across attempts the service must load the committed
+version. Count each task and content revision once, even when status event
+IDs differ. A restore starts with no measurements unless you pass
+`usage=` for the new operation.
 
 ### Wake a deferred task
 

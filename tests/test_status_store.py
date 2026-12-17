@@ -248,19 +248,23 @@ async def test_status_history_limits_child_bytes_and_parent_edge_cases() -> None
 
 
 @pytest.mark.asyncio
-async def test_redis_replays_conversation_events_by_event_id_not_content_revision():
+@pytest.mark.parametrize("usage", [None, {"latency_ms": 123, "reused_segments": 0}])
+async def test_redis_replays_conversation_events_by_event_id_not_content_revision(usage):
     from relayna.contracts import ConversationSnapshot, StatusEventEnvelope
 
     redis = FakeRedis()
     store = RedisStatusStore(redis, prefix="conversation", ttl_seconds=60, history_maxlen=10)
-    snapshot = ConversationSnapshot(task_id="task", content_revision=1, text="First")
+    snapshot = ConversationSnapshot(task_id="task", content_revision=1, text="First", usage=usage)
+    meta = {"conversation": snapshot.metadata.model_dump()}
+    if snapshot.usage is not None:
+        meta["revision_usage"] = snapshot.usage.model_dump()
     for status in ("running", "completed"):
         event = StatusEventEnvelope(
             task_id="task",
             status=status,
             event_id=status,
             result={"text": snapshot.text},
-            meta={"conversation": snapshot.metadata.model_dump()},
+            meta=meta,
         ).as_transport_dict()
         await store.set_history("task", event)
         await store.set_history("task", event)

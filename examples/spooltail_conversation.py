@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+from time import monotonic_ns
 from uuid import uuid4
 
 from fastapi import FastAPI
@@ -17,6 +18,7 @@ from relayna.contracts import (
     InteractionDescriptor,
     InteractionMeta,
     InteractionRejected,
+    RevisionUsage,
     StatusEventEnvelope,
     TaskEnvelope,
 )
@@ -62,12 +64,20 @@ async def demonstrate(target: str, websocket_url: str) -> list[StatusEventEnvelo
         text = task.payload["text"]
         cursor = None
 
-        async def format_title() -> str:
-            await context.publish_partial(state=state, text=text.split()[0].title(), sequence=0)
+        chunks: list[str] = []
+
+        async def format_title():
+            first, space, rest = text.title().partition(" ")
+            yield first
             started.set()
             # Hold the demo open so the client can ask before formatting finishes.
             await answered.wait()
-            return text.title()
+            if space:
+                yield space + rest
+
+        async def publish(chunk: str) -> None:
+            chunks.append(chunk)
+            await context.publish_partial(state=state, text="".join(chunks), sequence=len(chunks) - 1)
 
         async def answer(update: SpooltailFeedback) -> bool:
             nonlocal cursor
@@ -87,8 +97,10 @@ async def demonstrate(target: str, websocket_url: str) -> list[StatusEventEnvelo
             cursor = update.feedback_id
             return False  # The answer leaves the formatting job and its revision intact.
 
-        title = await context.run_with_feedback(format_title, on_feedback=answer)
-        assert title is not None
+        start = monotonic_ns()
+        finished = await context.stream_with_feedback(format_title, on_chunk=publish, on_feedback=answer)
+        assert finished
+        usage = RevisionUsage(latency_ms=(monotonic_ns() - start) // 1_000_000)
         while True:
             try:
                 await context.seal_feedback(after=cursor)
@@ -96,7 +108,8 @@ async def demonstrate(target: str, websocket_url: str) -> list[StatusEventEnvelo
             except FeedbackPendingError:
                 for update in await context.feedback_history(after=cursor):
                     await answer(update)
-        snapshot = ConversationSnapshot(task_id=task.task_id, content_revision=1, text=title)
+        snapshot = ConversationSnapshot(task_id=task.task_id, content_revision=1, text="".join(chunks), usage=usage)
+        await context.publish_snapshot(state=state, snapshot=snapshot)
         await context.publish_snapshot(state=state, snapshot=snapshot, status="completed")
 
     # This ASGI app is private to the example. A deployed service must authenticate the caller.

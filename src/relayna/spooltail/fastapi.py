@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import re
 from collections.abc import AsyncIterator, Callable
 from contextlib import aclosing
@@ -13,7 +14,7 @@ from ..api.capabilities_routes import STATUS_CAPABILITY_ROUTE_IDS, relayna_versi
 from ..api.schemas import AliasConfigSummary, CapabilityDocument, CapabilityServiceMetadata
 from ..api.status_routes import _create_status_router
 from ..contracts import ConversationDescriptor, InteractionDescriptor
-from ..status.stream import _sse_event
+from ..status.stream import _sse_comment, _sse_event
 from ._cancellation import _register_cancellation_route
 from ._feedback_gateway import _FeedbackAuthorization, _is_websocket_url, _register_feedback_gateway
 from ._interactions import _InteractionAuthorization, _register_interaction_route
@@ -24,6 +25,7 @@ from .contracts import _TASK_ID_PATTERN, SpooltailCancellationMode, spooltail_ta
 if TYPE_CHECKING:
     from relayna_spooltail import SpooltailClient  # ty: ignore[unresolved-import]
 
+_KEEPALIVE_SECONDS = 15.0
 _CAPABILITY_PATH = "/relayna/capabilities"
 _HISTORY_FEATURE = "spooltail.task_history.v1"
 _RFC3339 = re.compile(
@@ -224,7 +226,22 @@ class _SpooltailStatusSource:
         subscription = self._get_client().subscribe(self._topic, task_id, after=last_event_id)
         try:
             async with aclosing(subscription):
-                async for delivery in subscription:
+                while True:
+                    # Keep one read in flight across heartbeats. Timing out anext itself
+                    # would cancel the underlying broker subscription.
+                    read = asyncio.ensure_future(anext(subscription, None))
+                    try:
+                        while not read.done():
+                            await asyncio.wait({read}, timeout=_KEEPALIVE_SECONDS)
+                            if not read.done():
+                                yield _sse_comment("keepalive")
+                        delivery = read.result()
+                    finally:
+                        if not read.done():
+                            read.cancel()
+                        await asyncio.gather(read, return_exceptions=True)
+                    if delivery is None:
+                        return
                     yield _sse_event(delivery.data, event_type=delivery.kind)
         except CursorGapError as exc:
             yield _sse_event({"earliest_event_id": exc.earliest_event_id}, event_type="gap")

@@ -6,6 +6,11 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- Attach optional service measurements to public conversation snapshots
+  with `RevisionUsage`. Replays and completion reuse the same measurements.
+- Interrupt a streaming provider and its registered child work on feedback
+  or cancellation. Spooltail workers can subscribe to cancellation requests
+  with `cancel_check_seconds=None`.
 - Advertise conversation capabilities on interactive Spooltail services,
   answer messages during pending work, stream cumulative text and branch
   from published snapshots using typed conversation contracts.

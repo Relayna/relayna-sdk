@@ -690,3 +690,50 @@ async def test_conversation_publisher_blocks_gated_output_and_incomplete_results
     event = broker.publish.await_args.args[1]
     assert event["message"] == "Ready for approval"
     assert "result" not in event and "private" not in str(event)
+
+
+@pytest.mark.asyncio
+async def test_revision_usage_is_immutable_across_announcements_and_completion(broker):
+    fields = {"latency_ms": 5, "output_tokens": 0}
+    snapshot = ConversationSnapshot(task_id="task", content_revision=1, text="Draft", usage=fields)
+    state = InteractionMeta(revision=1)
+
+    async def handle(task, context):
+        for status in ("waiting_for_input", "paused", "finalizing", "failed", "cancelled"):
+            with pytest.raises(ValueError, match="public snapshot"):
+                await context.publish_snapshot(status=status, state=state, snapshot=snapshot)
+        with pytest.raises(ValueError, match="approval"):
+            await context.publish_snapshot(
+                state=InteractionMeta(revision=1, allowed_actions=["approve"]), snapshot=snapshot
+            )
+        with pytest.raises(ValueError, match="public snapshot"):
+            await context.publish_interaction(state=state, status="running", revision_usage=fields)
+        with pytest.raises(ValueError, match="public snapshot"):
+            await context.publish_interaction(
+                state=state,
+                status="running",
+                conversation={"partial": True, "sequence": 1},
+                revision_usage=fields,
+                result={"text": "D"},
+            )
+        broker.publish.assert_not_awaited()
+        await context.publish_snapshot(state=state, snapshot=snapshot)
+        for changes in ({"usage": None}, {"usage": {"latency_ms": 9}}, {"text": "altered"}, {"description": "other"}):
+            with pytest.raises(ValueError, match="change"):
+                await context.publish_snapshot(
+                    state=state, snapshot=ConversationSnapshot.model_validate(snapshot.model_dump() | changes)
+                )
+        with pytest.raises(ValueError, match="superseded"):
+            await context.publish_snapshot(state=InteractionMeta(revision=0), snapshot=snapshot)
+        await context.seal_feedback()
+        await context.publish_snapshot(status="completed", state=state, snapshot=snapshot)
+
+    assert await SpooltailTaskConsumer(client=broker, handler=handle, feedback_topic="updates").run_once()
+    broker.publish.assert_awaited_once()
+    for event in (broker.publish.await_args.args[1], broker.complete.await_args.args[2]):
+        assert event["meta"] == {
+            "interaction": {"revision": 1},
+            "conversation": {"content_revision": 1},
+            "revision_usage": fields,
+        }
+        assert ConversationSnapshot.from_event(StatusEventEnvelope.model_validate(event)) == snapshot
