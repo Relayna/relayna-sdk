@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any
 
 from fastapi import APIRouter, HTTPException, Path, Request
 
-from ..contracts import InteractionCommand, InteractionDescriptor, InteractionReceipt
+from ..contracts import ConversationDescriptor, InteractionCommand, InteractionDescriptor, InteractionReceipt
 from .contracts import _TASK_ID_PATTERN
 from .feedback import _MAX_COMMAND_BYTES, SpooltailFeedbackError, SpooltailFeedbackSession
 
@@ -33,7 +33,9 @@ async def request_spooltail_interaction(
     return receipt
 
 
-async def _read_command(request: Request, descriptor: InteractionDescriptor) -> InteractionCommand:
+async def _read_command(
+    request: Request, descriptor: InteractionDescriptor, conversation: ConversationDescriptor | None
+) -> InteractionCommand:
     if request.headers.get("content-type", "").partition(";")[0].strip().lower() != "application/json":
         raise HTTPException(status_code=422, detail="Expected a JSON interaction command")
     # Bound the body even when the caller streams it without a Content-Length.
@@ -44,7 +46,10 @@ async def _read_command(request: Request, descriptor: InteractionDescriptor) -> 
         body.extend(chunk)
     try:
         command = InteractionCommand.model_validate_json(body)
-        descriptor.validate_command(command)
+        if conversation is None:
+            descriptor.validate_command(command)
+        else:
+            conversation.validate_command(descriptor, command)
         return command
     except ValueError as exc:
         raise HTTPException(status_code=422, detail="Invalid interaction command") from exc
@@ -58,6 +63,7 @@ def _register_interaction_route(
     feedback_topic: str,
     descriptor: InteractionDescriptor,
     authorize: _InteractionAuthorization,
+    conversation: ConversationDescriptor | None,
 ) -> None:
     @router.post(
         "/tasks/{task_id}/interactions",
@@ -70,7 +76,7 @@ def _register_interaction_route(
         },
     )
     async def submit_interaction(request: Request, task_id: str = Path(pattern=_TASK_ID_PATTERN)) -> InteractionReceipt:
-        command = await _read_command(request, descriptor)
+        command = await _read_command(request, descriptor, conversation)
         if await authorize(request, task_id, command.model_dump()) is not True:
             raise HTTPException(status_code=403, detail="Interaction denied")
         try:

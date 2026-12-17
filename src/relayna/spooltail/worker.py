@@ -3,12 +3,16 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import AsyncGenerator, Awaitable, Callable
+from contextlib import aclosing
 from dataclasses import dataclass
 from math import isfinite
 from typing import TYPE_CHECKING, Any, Literal
 from uuid import uuid4
 
 from ..contracts import (
+    ConversationDescriptor,
+    ConversationMeta,
+    ConversationSnapshot,
     InteractionCommand,
     InteractionDescriptor,
     InteractionMeta,
@@ -28,6 +32,20 @@ if TYPE_CHECKING:
     from ..consumer import RetryPolicy
 
 logger = logging.getLogger(__name__)
+
+
+_InteractionStatus = Literal[
+    "running",
+    "waiting_for_input",
+    "waiting_for_approval",
+    "paused",
+    "revising",
+    "feedback",
+    "finalizing",
+    "completed",
+    "failed",
+    "cancelled",
+]
 
 
 class _SpooltailStatusEvent(StatusEventEnvelope):
@@ -62,6 +80,7 @@ class SpooltailTaskContext:
         self._lease: Lease | None = None
         self._deferred: _Deferred | None = None
         self._interactive = False
+        self._partial_cursor = (0, -1)
         self._finalization_id: str | None = None
         self._cancellation_enabled = cancellation_enabled
         self._execution_meta: dict[str, Any] = {}
@@ -92,6 +111,41 @@ class SpooltailTaskContext:
     def feedback(self, *, after: str | None = None) -> AsyncGenerator[SpooltailFeedback]:
         """Replay and follow feedback for the active attempt after an optional checkpoint."""
         return self._feedback.iterate(after=after)
+
+    async def run_with_feedback[T](
+        self,
+        work: Callable[[], Awaitable[T]],
+        *,
+        on_feedback: Callable[[SpooltailFeedback], Awaitable[bool]],
+        after: str | None = None,
+    ) -> T | None:
+        """Follow retained and live feedback until work finishes or a callback supersedes it.
+
+        Return True from the callback to cancel work and discard its result. Persist
+        decisions in the callback. Drain any later arrivals before sealing feedback.
+        """
+        async with aclosing(self.feedback(after=after)) as updates:
+            self._interactive = True
+            pending = asyncio.ensure_future(work())
+            read = asyncio.ensure_future(anext(updates))
+            try:
+                while True:
+                    done, _ = await asyncio.wait((pending, read), return_when=asyncio.FIRST_COMPLETED)
+                    if read in done:
+                        try:
+                            update = read.result()
+                        except StopAsyncIteration:
+                            raise RuntimeError("Feedback stream ended while work was pending") from None
+                        if await on_feedback(update):
+                            return None
+                        if not pending.done():
+                            read = asyncio.ensure_future(anext(updates))
+                    if pending.done():
+                        return pending.result()
+            finally:
+                pending.cancel()
+                read.cancel()
+                await asyncio.gather(pending, read, return_exceptions=True)
 
     async def seal_feedback(self, *, after: str | None = None) -> str:
         """Close feedback admission at the last resolved ID and return the durable finalization ID.
@@ -126,13 +180,21 @@ class SpooltailTaskContext:
         self._interactive = True
 
     def validate_interaction(
-        self, update: SpooltailFeedback, *, descriptor: InteractionDescriptor, state: InteractionMeta
+        self,
+        update: SpooltailFeedback,
+        *,
+        descriptor: InteractionDescriptor,
+        state: InteractionMeta,
+        conversation: ConversationDescriptor | dict[str, Any] | None = None,
     ) -> InteractionCommand:
         """Revalidate a retained update against the task and its current checkpoint."""
         self._check_interaction_scope(update)
         try:
             command = InteractionCommand.model_validate(update.payload)
-            descriptor.validate_command(command)
+            if conversation is None:
+                descriptor.validate_command(command)
+            else:
+                ConversationDescriptor.model_validate(conversation).validate_command(descriptor, command)
         except ValueError:
             raise InteractionRejected("invalid_command") from None
         state.check_reply(command)
@@ -141,19 +203,10 @@ class SpooltailTaskContext:
     async def publish_interaction(
         self,
         *,
-        status: Literal[
-            "running",
-            "waiting_for_input",
-            "waiting_for_approval",
-            "paused",
-            "revising",
-            "feedback",
-            "finalizing",
-            "completed",
-            "failed",
-            "cancelled",
-        ],
+        status: _InteractionStatus,
         state: InteractionMeta,
+        conversation: ConversationMeta | dict[str, Any] | None = None,
+        message: str | None = None,
         result: dict[str, Any] | None = None,
     ) -> None:
         """Publish the public state or question on the existing task status feed."""
@@ -162,8 +215,57 @@ class SpooltailTaskContext:
             raise ValueError("Interaction feedback requires an ID, action and disposition")
         if state.parent_task_id == self._task_id:
             raise ValueError("Child task must have a distinct ID")
+        meta = {"interaction": state.model_dump(mode="json")}
+        # A new checkpoint supersedes earlier partials even before the first new chunk.
+        if state.revision > self._partial_cursor[0]:
+            self._partial_cursor = (state.revision, -1)
+        if conversation is not None:
+            content = ConversationMeta.model_validate(conversation)
+            content.validate_event(status, result)
+            if content.partial:
+                assert content.sequence is not None
+                cursor = (state.revision, content.sequence)
+                if cursor <= self._partial_cursor:
+                    raise ValueError("Partial sequence must increase within the current revision")
+                self._partial_cursor = cursor
+            meta["conversation"] = content.model_dump()
         self._interactive = True
-        await self.publish_status(status=status, meta={"interaction": state.model_dump(mode="json")}, result=result)
+        await self.publish_status(status=status, meta=meta, message=message, result=result)
+
+    async def reply(self, update: SpooltailFeedback, *, state: InteractionMeta, message: str) -> None:
+        """Answer a validated message and report its application at the supplied revision."""
+        self._check_interaction_scope(update)
+        if update.payload.get("action") != "message" or not message.strip():
+            raise ValueError("A reply requires a message interaction and a nonempty response")
+        decision = InteractionMeta.model_validate(
+            state.model_dump(exclude={"reason"})
+            | {
+                "interaction_id": update.feedback_id,
+                "action": "message",
+                "disposition": "applied",
+            }
+        )
+        await self.publish_interaction(
+            status="feedback", state=decision, message=message, conversation={"reply_to": update.feedback_id}
+        )
+
+    async def publish_partial(
+        self, *, state: InteractionMeta, text: str, sequence: int, status: Literal["running", "revising"] = "running"
+    ) -> None:
+        """Publish the complete prefix so reconnecting clients can replace earlier output."""
+        await self.publish_interaction(
+            status=status, state=state, conversation={"partial": True, "sequence": sequence}, result={"text": text}
+        )
+
+    async def publish_snapshot(
+        self, *, state: InteractionMeta, snapshot: ConversationSnapshot, status: _InteractionStatus = "running"
+    ) -> None:
+        """Announce a committed task-local snapshot without allocating another content ID."""
+        if snapshot.task_id != self._task_id:
+            raise ValueError("Snapshot belongs to another task")
+        await self.publish_interaction(
+            status=status, state=state, conversation=snapshot.metadata, result={"text": snapshot.text}
+        )
 
     async def publish_interaction_decision(
         self,

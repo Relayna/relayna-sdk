@@ -6,6 +6,9 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- Advertise conversation capabilities on interactive Spooltail services,
+  answer messages during pending work, stream cumulative text and branch
+  from published snapshots using typed conversation contracts.
 - Opt Spooltail services into interactive tasks with a discoverable input
   schema, authorized HTTP receipts and typed worker questions and decisions.
 - Release a work lease while waiting for input with `context.defer()` on

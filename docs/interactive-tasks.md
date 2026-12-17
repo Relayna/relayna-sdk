@@ -185,3 +185,171 @@ external writes. A handler using interaction helpers that returns successfully
 without deferring or sealing triggers the normal handler failure policy.
 See [worker checkpoints](spooltail.md#apply-feedback-at-a-worker-checkpoint)
 for cursor gaps and replay.
+
+## Conversation services
+
+A service can answer questions during a task, stream a draft or let the
+caller restore earlier content. A search service can also advertise that a
+caller should submit new structured input to rerun it. Neither the service
+nor the SDK needs a language model for this.
+
+For a runnable example, use a private local broker with feedback and
+sealing enabled and the matching native Python client installed. Run
+`uv run --no-sync python examples/spooltail_conversation.py`. The example
+uses an in-process HTTP client and separate disposable topics. It sends
+“How many words?” during formatting. Expect a partial title, a reply of
+`3 words` and a completed title of `A Winter Walk`. The interaction revision
+stays at zero throughout.
+
+### Advertise support
+
+Pass `conversation=capability` alongside `interaction=descriptor` when
+creating the router. Both arguments accept models or dictionaries. The
+following configuration extends the translation descriptor above.
+
+```python
+from relayna.contracts import ConversationDescriptor, InteractionDescriptor
+
+capability = ConversationDescriptor(
+    version="1.0",
+    natural_language=True,
+    strategy="incremental",
+    streaming=True,
+    revisions=True,
+    side_effects="read_only",
+    output="text",
+)
+
+
+def action(name, field, schema):
+    return {
+        "name": name,
+        "title": name.title(),
+        "input_schema": {
+            "type": "object",
+            "properties": {field: schema},
+            "required": [field],
+        },
+    }
+
+
+descriptor = InteractionDescriptor.model_validate({
+    **descriptor.model_dump(),
+    "actions": [
+        *descriptor.actions,
+        action("message", "text", {"type": "string", "minLength": 1}),
+        action("restore", "content_revision", {"type": "integer", "minimum": 1}),
+    ],
+})
+```
+
+The capability response adds `relayna.conversation.v1` to `feature_flags`
+and includes all seven fields under `conversation`. Check the flag and the
+descriptor before using these features. Omitting `conversation` preserves
+existing interaction commands, including any custom actions with the same
+names. The router rejects unknown fields, invalid types and conflicting
+action schemas at startup.
+
+| Field | Meaning |
+| --- | --- |
+| `version` | Use `"1.0"`. |
+| `natural_language` | Set to true exactly when the service accepts the `message` action. |
+| `strategy` | Use `live` for in-flight changes, `incremental` for selective work, `reexecute` for a fresh run, `postprocess` to transform a result, `clarify` to ask for more input or `read_only` for questions. |
+| `streaming` | Whether the service publishes cumulative partial results. |
+| `revisions` | Whether the service publishes numbered snapshots. Declare `restore` separately to allow branching. |
+| `side_effects` | Use `read_only` or `external`. Require explicit authorization before any external effect. |
+| `output` | Use `text` or `sources`. For sources, put a JSON-encoded array of objects with string `title`, `url` and `snippet` in `result.text`. The same array can also appear in `result.sources`. |
+
+A structured service may set `natural_language=False` and declare
+`actions=[]`. Use its task schema for a new execution. Always check the
+current task's `allowed_actions` before presenting controls.
+
+### Answer while work is pending
+
+Use the existing authorized interaction route. Supply the current
+`meta.interaction.revision` even for a question, since the service may
+interpret a message as an edit. A receipt only confirms journal admission.
+
+```python
+from relayna.contracts import InteractionCommand
+
+question = InteractionCommand.message("m1", "How many paragraphs?", expected_revision=4)
+await request_spooltail_interaction(http, "task-42", question)
+```
+
+`context.run_with_feedback(render, after=cursor, on_feedback=resolve)`
+runs a zero-argument async callable and reads retained and live updates in
+order. The callback receives one `SpooltailFeedback` at a time. Revalidate
+each update with `context.validate_interaction(update, descriptor=descriptor,
+state=state, conversation=capability)`. Apply the same persistence and
+rejection rules as for other interactions.
+
+- For a read-only question, preserve both revisions. Use
+  `await context.reply(update, state=state, message="Three paragraphs.")`
+  to report the applied decision and reply together. Return `False` from
+  the callback to keep working.
+- For an accepted edit, advance the interaction revision and clear the old
+  partial. Return `True` to cancel and await the pending work. The helper
+  returns `None`. Restart from the saved checkpoint. Keep irreversible
+  effects outside the cancellable callable.
+- On ordinary completion the helper returns the callable's result. Drain
+  any final arrivals and seal as described above. A failed callback or
+  subscription cancels the work and propagates the error. Use a single
+  feedback iterator per attempt.
+
+The reply text travels in `event.message`. The associated command ID is in
+`meta.conversation.reply_to`. Use `publish_interaction(..., message=...,
+conversation={"reply_to": ...})` to reannounce a persisted reply. Keep
+user inputs, prompts and provider output out of metadata.
+
+### Publish and restore snapshots
+
+```python
+from relayna.contracts import ConversationSnapshot
+
+await context.publish_partial(state=state, sequence=0, text="First")
+await context.publish_partial(state=state, sequence=1, text="First paragraph")
+first = ConversationSnapshot(task_id=task.task_id, content_revision=1, text="First paragraph.")
+# Commit the complete snapshot and its service settings before announcing it.
+await context.publish_snapshot(state=state, snapshot=first)
+```
+
+Each partial replaces the displayed text. Persist the increasing sequence
+per interaction revision across attempts. Discard previous partials on a
+new interaction revision or complete result. Give complete snapshots
+consecutive positive numbers scoped to the task. Reuse the same number on
+replay and on final completion. Keep feedback cursors, status event IDs,
+interaction revisions and content revisions separate.
+
+A caller at interaction revision 7 can request a branch from content 1.
+
+```python
+restore = InteractionCommand.restore("r1", 1, expected_revision=7)
+await request_spooltail_interaction(http, "task-42", restore)
+```
+
+After validation, load the requested published snapshot and the highest
+numbered snapshot for the same service and task from durable storage.
+Use `branch = selected.restore(latest=latest, description="Restored draft")`.
+If the latest number is 3, this creates content 4 with parent 1. Persist
+the branch, restored settings, new interaction revision and decision
+atomically under the interaction ID. On redelivery reannounce the recorded
+branch. Reject an unavailable revision without allocating a new number.
+
+For approval-gated tasks, keep all drafts private. Withhold partials,
+snapshots, restore and finish until approval. The service owns this policy
+and must enforce it at every checkpoint, including in replies. Publish
+only the approved output after sealing. Never finish or restore a partial.
+
+Readers can use `event.conversation` on a `StatusEventEnvelope` for typed
+metadata or `ConversationSnapshot.from_event(event)` to select complete
+snapshots from history or SSE. Deduplicate by task and content number.
+The service's durable store remains authoritative if history is truncated.
+
+### Wake a deferred task
+
+On a compatible broker, enable `SPOOLTAIL_WAKE_DEFERRED=1` and use matching
+topics such as `translate.tasks`, `translate.feedback` and `translate.cancel`.
+A matching control can make a deferred task eligible for an earlier claim.
+Continue to set a finite delay for question expiry and for brokers without
+wake support. The SDK uses the same deferral and feedback calls in both cases.

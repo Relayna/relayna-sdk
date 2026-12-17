@@ -136,6 +136,40 @@ class InteractionCommand(_Contract):
     question_id: _Identifier | None = None
     expected_revision: _Revision | None = None
 
+    @classmethod
+    def message(cls, interaction_id: str, text: str, *, expected_revision: int) -> Self:
+        """Build a revision-bound message for a natural-language service."""
+        command = cls(
+            interaction_id=interaction_id, action="message", input={"text": text}, expected_revision=expected_revision
+        )
+        command.check_conversation()
+        return command
+
+    @classmethod
+    def restore(cls, interaction_id: str, content_revision: int, *, expected_revision: int) -> Self:
+        """Select a published snapshot using the current interaction revision as a guard."""
+        command = cls(
+            interaction_id=interaction_id,
+            action="restore",
+            input={"content_revision": content_revision},
+            expected_revision=expected_revision,
+        )
+        command.check_conversation()
+        return command
+
+    def check_conversation(self) -> None:
+        """Apply opt-in constraints without reserving these names for legacy services."""
+        if self.expected_revision is None:
+            raise ValueError("Conversation commands require expected_revision")
+        if self.action == "message":
+            text = self.input.get("text")
+            if self.input.keys() != {"text"} or not isinstance(text, str) or not text.strip():
+                raise ValueError("Message requires nonempty text")
+        if self.action == "restore":
+            revision = self.input.get("content_revision")
+            if self.input.keys() != {"content_revision"} or type(revision) is not int or revision < 1:
+                raise ValueError("Restore requires a positive content revision")
+
     @model_validator(mode="after")
     def check_command(self) -> Self:
         if any(getattr(self, key) is None for key in self.model_fields_set):

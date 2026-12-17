@@ -66,6 +66,8 @@ Canonical message envelopes and compatibility helpers:
 
 - `TaskEnvelope`
 - `StatusEventEnvelope`
+- `ConversationDescriptor`, `ConversationMeta` and `ConversationSnapshot` for
+  [conversation services](interactive-tasks.md#conversation-services)
 - `WorkflowEnvelope`
 - `TerminalStatusSet`
 - `normalize_event_aliases`

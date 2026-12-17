@@ -12,7 +12,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validato
 from ..api.capabilities_routes import STATUS_CAPABILITY_ROUTE_IDS, relayna_version
 from ..api.schemas import AliasConfigSummary, CapabilityDocument, CapabilityServiceMetadata
 from ..api.status_routes import _create_status_router
-from ..contracts import InteractionDescriptor
+from ..contracts import ConversationDescriptor, InteractionDescriptor
 from ..status.stream import _sse_event
 from ._cancellation import _register_cancellation_route
 from ._feedback_gateway import _FeedbackAuthorization, _is_websocket_url, _register_feedback_gateway
@@ -63,6 +63,7 @@ def create_spooltail_status_router(
     authorize_feedback: _FeedbackAuthorization | None = None,
     interaction: InteractionDescriptor | dict[str, Any] | None = None,
     authorize_interaction: _InteractionAuthorization | None = None,
+    conversation: ConversationDescriptor | dict[str, Any] | None = None,
     broker_version: str | None = None,
     recovery_enabled: bool = False,
 ) -> APIRouter:
@@ -92,6 +93,12 @@ def create_spooltail_status_router(
     descriptor = (
         InteractionDescriptor.model_validate(interaction).model_copy(deep=True) if interaction is not None else None
     )
+    capability = None
+    if conversation is not None:
+        if descriptor is None:
+            raise ValueError("Conversation requires an interaction descriptor")
+        capability = ConversationDescriptor.model_validate(conversation).model_copy(deep=True)
+        capability.validate_actions(descriptor)
     if recovery_enabled and task_topic is None:
         raise ValueError("Spooltail recovery requires task submission")
     source = _SpooltailStatusSource(get_client, status_topic)
@@ -131,7 +138,9 @@ def create_spooltail_status_router(
             + ([f"spooltail.cancel.{mode}.v1" for mode in cancel_modes] if extended_cancellation else [])
             + (["spooltail.feedback.v1"] if feedback_topic is not None else [])
             + (["spooltail.recovery.v1"] if recovery_enabled else [])
-            + (["relayna.interactions.v1"] if descriptor is not None else []),
+            + (["relayna.interactions.v1"] if descriptor is not None else [])
+            + (["relayna.conversation.v1"] if capability is not None else []),
+            conversation=capability,
             interaction=descriptor,
             service_metadata=CapabilityServiceMetadata(
                 service_title=service,
@@ -194,6 +203,7 @@ def create_spooltail_status_router(
                     feedback_topic,
                     descriptor,
                     authorize_interaction,
+                    capability,
                 )
 
     return router
