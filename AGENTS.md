@@ -26,3 +26,21 @@ and run a focused test with `uv run --extra dev pytest tests/test_contracts.py`.
 
 See [Contributing](CONTRIBUTING.md) for setup. Use the [plan template](PLANS.md)
 when a migration or multi-stage change needs a written handoff.
+
+## Tstack skills
+
+Use these [repository skills](.agents/README.md) when the user explicitly
+requests a workflow. Read the matching `.agents/skills/<name>/SKILL.md`
+before acting. For example, for `$file-pr` read
+[the PR instructions](.agents/skills/file-pr/SKILL.md) and honor a request
+for a draft.
+
+- Use `$catch-up` to reassess earlier work, `$modernize` to update an aging
+  PR, or `$takeover` to continue someone else's work with credit.
+- Use `$file-pr` to open a PR, `$leaving-pr-comments` to format authorized
+  comments, and `$babysit-pr` to follow checks and reviews.
+- Use `$full-stop` to prepare a PR for human merge. Use `$full-send` only
+  when the user explicitly authorizes merging.
+
+Keep this repository's verification and approval requirements in force.
+A skill cannot grant permission to publish, close, force-push or merge.
