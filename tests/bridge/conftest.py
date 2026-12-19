@@ -13,6 +13,21 @@ class ReportServer:
     requests: list[dict] = field(default_factory=list)
     started: asyncio.Event = field(default_factory=asyncio.Event)
     release: asyncio.Event = field(default_factory=asyncio.Event)
+    parallel: asyncio.Event = field(default_factory=asyncio.Event)
+    active: int = 0
+    peak: int = 0
+
+    async def wait_for_release(self, payload):
+        self.requests.append(payload)
+        self.started.set()
+        self.active += 1
+        self.peak = max(self.peak, self.active)
+        if self.active == 2:
+            self.parallel.set()
+        try:
+            await self.release.wait()
+        finally:
+            self.active -= 1
 
     async def serve(self, reader, writer):
         try:
@@ -21,9 +36,7 @@ class ReportServer:
             assert request == "POST /monthly HTTP/1.1"
             headers = dict(line.lower().split(": ", 1) for line in lines if line)
             body = await reader.readexactly(int(headers["content-length"]))
-            self.requests.append(json.loads(body))
-            self.started.set()
-            await self.release.wait()
+            await self.wait_for_release(json.loads(body))
             writer.write(
                 b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n"
                 b'{"summary":"November report","internal":"do not forward"}'
@@ -85,9 +98,7 @@ async def mcp_reports(serve_mcp):
 
     @server.tool(structured_output=False)
     async def monthly(month: str) -> str:
-        reports.requests.append({"month": month})
-        reports.started.set()
-        await reports.release.wait()
+        await reports.wait_for_release({"month": month})
         return "November report"
 
     async with serve_mcp(server.streamable_http_app()) as reports.url:

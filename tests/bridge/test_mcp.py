@@ -246,11 +246,24 @@ async def test_cancellation_releases_session(legacy):
 
 
 @pytest.mark.asyncio
-async def test_tool_deadline_terminates_session(legacy):
+async def test_tool_deadline_terminates_session(legacy, monkeypatch):
+    # Keep the original POST blocked while DELETE is in flight. A second read
+    # timeout on the POST used to cancel the transport during session cleanup.
+    send = httpx2.AsyncHTTPTransport.handle_async_request
+    cleanup_timeouts = []
+
+    async def slow_delete(transport, request):
+        if request.method == "DELETE":
+            cleanup_timeouts.append(request.extensions["timeout"])
+            await asyncio.sleep(0.25)
+        return await send(transport, request)
+
+    monkeypatch.setattr(httpx2.AsyncHTTPTransport, "handle_async_request", slow_delete)
     legacy.gate = asyncio.Event()
     async with asyncio.timeout(6), stock(server=legacy.url, timeout_seconds=1) as bridge:
         assert await invoke(bridge) == failure("timeout")
         assert len(legacy.calls) == 1
+        assert cleanup_timeouts == [httpx2.Timeout(5).as_dict()]
         assert legacy.closed == ["session-1"]
 
 

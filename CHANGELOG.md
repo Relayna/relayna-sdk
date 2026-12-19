@@ -12,6 +12,9 @@ All notable changes to this project will be documented in this file.
 - Call a fixed read-only Streamable HTTP tool through `relayna.bridge.MCPBridge`.
   Install the `bridge-mcp` extra for workers. Each delivery checks the
   upstream tool schema before sending the configured call.
+- Verify Bridge recovery from a worker crash, stale completions and
+  cancellation on both backends in CI, including the installed SDK wheel.
+  An MCP call that times out now gives session cleanup its own timeout.
 
 ## SDK 1.18.0 - 2026-12-17
 

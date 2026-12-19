@@ -251,6 +251,9 @@ arguments. It closes the session before publishing a result.
   `max_result_bytes` up to 131,072. JSON responses and individual SSE
   events have a separate 1 MiB limit. Use uncompressed responses.
 - The attempt deadline includes negotiation, discovery and invocation.
+  On timeout, the client still tries to close an established session.
+  Its DELETE request has separate five-second socket timeouts, so cleanup
+  can delay the terminal status. A disconnect cannot undo a tool call.
   The worker can retry network failures, lost sessions, temporary HTTP
   failures and timeouts under the service retry policy. A retry starts
   fresh. The server might already have executed the first call.

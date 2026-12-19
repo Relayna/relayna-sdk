@@ -13,6 +13,8 @@ def live(request, monkeypatch):
     for key in keys:
         value = os.getenv(f"RELAYNA_TEST_{key}")
         if not value:
+            if os.getenv("RELAYNA_TEST_REQUIRE_LIVE") == "1":
+                pytest.fail(f"Missing disposable broker endpoint RELAYNA_TEST_{key}")
             pytest.skip(f"Set RELAYNA_TEST_{key} for disposable broker tests")
         name = key if backend == "spooltail" else f"RELAYNA_{key}"
         monkeypatch.delenv(f"{name}_FILE", raising=False)

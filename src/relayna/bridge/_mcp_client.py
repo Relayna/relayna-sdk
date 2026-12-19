@@ -35,6 +35,14 @@ class _BoundedBody(httpx2.AsyncByteStream):
         await self.stream.aclose()
 
 
+async def _bound_cleanup(request: httpx2.Request) -> None:
+    # ReadBridge owns the attempt deadline. A simultaneous POST read timeout
+    # can cancel the MCP transport while it is sending the session DELETE.
+    # Cleanup can run after that deadline, so give it its own socket timeouts.
+    if request.method == "DELETE":
+        request.extensions["timeout"] = httpx2.Timeout(5).as_dict()
+
+
 async def _check_response(response: httpx2.Response) -> None:
     # MCP can follow same-origin redirects even with HTTP client redirects disabled.
     if response.is_redirect or response.headers.get("content-encoding", "identity").lower() != "identity":
@@ -104,7 +112,6 @@ class ToolClient:
     server: str
     name: str
     headers: dict[str, str]
-    timeout: float
     limit: int
 
     async def call(self, schema: _ObjectSchema, arguments: dict[str, Any]) -> str:
@@ -112,9 +119,9 @@ class ToolClient:
         try:
             async with httpx2.AsyncClient(
                 headers={**self.headers, "Accept-Encoding": "identity"},
-                timeout=httpx2.Timeout(self.timeout, connect=min(10, self.timeout)),
+                timeout=httpx2.Timeout(None, connect=10),
                 trust_env=False,
-                event_hooks={"response": [_check_response]},
+                event_hooks={"request": [_bound_cleanup], "response": [_check_response]},
             ) as http:
                 transport = streamable_http_client(self.server, http_client=http, max_sse_event_size=_MAX_MESSAGE)
                 async with mcp.Client(transport, cache=None, validate_tool_results=False) as client:
