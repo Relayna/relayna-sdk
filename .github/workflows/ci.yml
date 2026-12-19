@@ -78,11 +78,16 @@ jobs:
       - name: Run SDK unit and service tests and enforce coverage
         env:
           UV_NO_SYNC: "true"
+          PYTEST_ADDOPTS: "-rs"
+          RELAYNA_TEST_REQUIRE_LIVE: "1"
           RELAYNA_TEST_AMQP_URL: amqp://127.0.0.1:5672/
           RELAYNA_TEST_REDIS_URL: redis://127.0.0.1:6379/0
           RELAYNA_TEST_SPOOLTAIL_TARGET: 127.0.0.1:7443
           RELAYNA_TEST_SPOOLTAIL_WS_URL: ws://127.0.0.1:7474/ws
         run: make coverage
+
+      - name: Require more than 95 percent Bridge coverage
+        run: .venv/bin/coverage report --include='src/relayna/bridge/*' --no-skip-covered --fail-under=95.01
 
       - name: Upload SDK coverage report
         uses: actions/upload-artifact@v4
@@ -107,6 +112,7 @@ jobs:
           pip install dist/relayna-*.whl
           python - <<'PY'
           import importlib
+          import sys
 
           modules = [
               "relayna",
@@ -119,10 +125,12 @@ jobs:
               "relayna.observability",
               "relayna.topology",
               "relayna.mcp",
+              "relayna.bridge",
               "relayna.dlq",
           ]
           for name in modules:
               importlib.import_module(name)
+          assert "mcp" not in sys.modules, "Base imports should not load the optional MCP client"
           PY
 
   quickstarts:
@@ -165,26 +173,27 @@ jobs:
       - name: Install the built SDK wheel with locked dependencies
         run: |
           uv build --wheel
-          uv sync --locked --extra dev --no-install-project
+          uv sync --locked --extra dev --extra bridge-mcp --extra spooltail --no-install-project
           uv pip install --no-deps dist/*.whl
       - name: Install the pinned Spooltail client
         env:
           GH_TOKEN: ${{ github.token }}
         run: .venv/bin/relayna-install-spooltail
-      - name: Type-check the quickstarts with both clients installed
-        run: .venv/bin/ty check examples/quickstart_*.py
+      - name: Type-check the quickstarts and Bridge examples
+        run: .venv/bin/ty check examples/quickstart_*.py examples/bridge_*.py
       - name: Run both quickstarts twice and check the FastAPI service
         env:
           RELAYNA_TEST_QUICKSTARTS: "1"
         run: .venv/bin/python -I -m pytest -q tests/test_quickstarts_live.py
 
-      - name: Check portable services against the installed wheel
+      - name: Check portable services and Bridge recovery against the installed wheel
         env:
+          RELAYNA_TEST_REQUIRE_LIVE: "1"
           RELAYNA_TEST_AMQP_URL: amqp://127.0.0.1:5672/
           RELAYNA_TEST_REDIS_URL: redis://127.0.0.1:6379/0
           RELAYNA_TEST_SPOOLTAIL_TARGET: 127.0.0.1:7443
           RELAYNA_TEST_SPOOLTAIL_WS_URL: ws://127.0.0.1:7474/ws
-        run: .venv/bin/python -I -m pytest -q tests/test_portable.py tests/test_rabbit_portable_live.py
+        run: .venv/bin/python -I -m pytest -q -rs tests/test_portable.py tests/test_rabbit_portable_live.py tests/bridge
 
   security:
     name: security hardening

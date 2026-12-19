@@ -22,7 +22,8 @@ have separate acceptance tests and can ship later.
   demo against both backends in step 2.
 - [x] 2026-12-19 — Added the optional MCP client in step 3 and tested
   both current and older Streamable HTTP servers.
-- [ ] Next, verify the first release across source and wheel jobs in step 4.
+- [x] 2026-12-19 — Verified source and wheel recovery in step 4 and
+  required the same live Bridge tests in CI.
 - [ ] Implement durable job recovery in step 5 before enabling writes in step 6.
 - [ ] Evaluate and test the optional extensions in step 7 independently.
 
@@ -36,6 +37,10 @@ have separate acceptance tests and can ship later.
 - The Python MCP 2.4 client can repeat a call on a header mismatch. Use
   the negotiated session's single call after checking the listing so a
   refreshed schema cannot bypass validation on a resend.
+- A separate HTTP read timer could interrupt MCP session cleanup just
+  after the worker deadline expired. Delaying DELETE exposed this race
+  against the step 3 wheel. Use one attempt deadline and give DELETE
+  its own socket timeouts.
 - [The worker](../src/relayna/spooltail/worker.py) renews leases, buffers
   terminal events until return and defaults a normal return to success.
   A lost lease can cause redelivery even with zero configured retries.
@@ -52,6 +57,9 @@ have separate acceptance tests and can ship later.
   one operator-selected operation. The agent supplies validated arguments
   only. Keep broker selection, remote addresses, tool names and credentials
   under deployment control.
+- Keep the installed wheel tests isolated with `python -I`, including
+  the child worker. Fail CI on missing broker endpoints and enforce
+  Bridge coverage separately from the SDK total.
 - Keep [portable API v1](../docs/portable-api.md) as the agent interface.
   SSE covers progress and reconnect on either backend. Spooltail's native
   feedback WebSocket remains separate. Calling an MCP server and serving
@@ -210,9 +218,11 @@ wheel with a real loopback upstream. Run these checks with all four
 ```bash
 uv sync --locked --extra dev --extra spooltail --extra bridge-mcp
 .venv/bin/relayna-install-spooltail
+export RELAYNA_TEST_REQUIRE_LIVE=1
 .venv/bin/python -m pytest -rs tests/bridge tests/test_portable.py tests/test_rabbit_portable_live.py
 UV_NO_SYNC=1 make format-check lint typecheck test
 UV_NO_SYNC=1 make coverage
+.venv/bin/coverage report --include='src/relayna/bridge/*' --no-skip-covered --fail-under=95.01
 uv build
 uv run --extra dev mkdocs build --strict
 ```
@@ -334,3 +344,16 @@ the 2025-06-18 handshake, session loss and cleanup. A worker interrupted
 after the tool returned had to repeat the read in a fresh session.
 The [current limits](../docs/bridge.md#check-tool-compatibility) include
 one text block, a flat input schema and a maximum of 16 listing pages.
+
+Step 4 verified all 110 Bridge cases on Python 3.14 source and the wheel
+installed on Python 3.13 and 3.14 without Bridge skips. Both demos also
+resumed over TCP on each backend. [Recovery tests](../tests/bridge/test_recovery.py)
+stopped a child before commit or delayed it until another worker finished.
+Both adapters repeated the read and returned one completed event across
+history, latest status and replay. The tests also checked cancellation,
+service isolation and a two-worker limit. A slow session DELETE now
+completes even when the original MCP call is still blocked.
+
+The combined wheel suite skipped one separate portable deferral case
+because Spooltail 0.0.8 lacks that capability. Step 5 needs a compatible
+client and broker. The read-only checks require no deployment migration.

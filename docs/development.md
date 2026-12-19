@@ -22,22 +22,35 @@ uv run --extra dev pytest -q
 Use disposable RabbitMQ, standalone Redis and Spooltail with both gRPC and
 WebSocket listeners. Set all four variables below to the corresponding
 private test endpoints. Use the same checkout as the service under test.
-After `make sync`, install the pinned native client with
-`.venv/bin/relayna-install-spooltail` and keep it installed for coverage.
+Install the development and worker dependencies together before adding
+the pinned native client. Keep that client installed for coverage.
 
 ```bash
 export RELAYNA_TEST_AMQP_URL="$RABBITMQ_URL"
 export RELAYNA_TEST_REDIS_URL="$REDIS_URL"
 export RELAYNA_TEST_SPOOLTAIL_TARGET="$SPOOLTAIL_TARGET"
 export RELAYNA_TEST_SPOOLTAIL_WS_URL="$SPOOLTAIL_WS_URL"
-.venv/bin/python -m pytest -q tests/test_portable.py tests/test_rabbit_portable_live.py
+export RELAYNA_TEST_REQUIRE_LIVE=1
+uv sync --locked --extra dev --extra spooltail --extra bridge-mcp
+.venv/bin/relayna-install-spooltail
+.venv/bin/python -I -m pytest -q -rs tests/test_portable.py tests/test_rabbit_portable_live.py tests/bridge
 UV_NO_SYNC=1 make coverage
+.venv/bin/coverage report --include='src/relayna/bridge/*' --no-skip-covered --fail-under=95.01
 ```
 
 CI exercises the source and installed wheel. The same handlers test each
 mode on both backends, including replay, authorization, redelivery and
-cancellation. Without test endpoints, live tests skip and coverage can fall
-below the repository threshold. Discard the test stores after the suite.
+cancellation. With `RELAYNA_TEST_REQUIRE_LIVE=1`, missing endpoints fail
+the shared broker fixture. For offline development, leave this flag unset
+to skip tests for unavailable backends.
+
+The [Bridge](bridge.md) tests start local HTTP and MCP servers. They kill
+a child worker after it receives a report and before it commits the result.
+Expect two upstream reads, one completed event and a replay that resumes
+after the first attempt's event ID. The suite also delays an old worker's
+commit until the replacement finishes. A stale worker must leave the
+replacement's result intact. Run both backends without Bridge skips before
+shipping. Discard the test stores after the suite.
 
 ## Verify both quickstarts
 

@@ -65,9 +65,7 @@ class MCPBridge(ReadBridge):
             from ._mcp_client import ToolClient
         except ModuleNotFoundError as exc:
             raise ImportError("Install relayna[bridge-mcp] in the worker to use MCPBridge") from exc
-        self._client = ToolClient(
-            self._server, self._tool, dict(load_headers(self._provider)), self._timeout, self._limit
-        )
+        self._client = ToolClient(self._server, self._tool, dict(load_headers(self._provider)), self._limit)
         return self
 
     async def __aexit__(
