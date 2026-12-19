@@ -4,32 +4,44 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+## SDK 1.19.0 - 2026-12-19
+
+### Relayna Bridge
+
+Turn a legacy API or MCP tool into a queued task on RabbitMQ with Redis
+or Spooltail. Agents can disconnect, follow progress and retrieve the
+result later. Start with the [Bridge walkthrough](https://relayna.github.io/relayna-sdk/bridge-quickstart/)
+or the [adapter guide](https://relayna.github.io/relayna-sdk/bridge/).
+
 ### Added
 
-- Wrap a read-only GET or POST with `relayna.bridge.HTTPBridge` and
-  follow its result through portable task status, SSE and history on
-  Spooltail or RabbitMQ with Redis.
-- Call a fixed read-only Streamable HTTP tool through `relayna.bridge.MCPBridge`.
-  Install the `bridge-mcp` extra for workers. Each delivery checks the
-  upstream tool schema before sending the configured call.
-- Verify Bridge recovery from a worker crash, stale completions and
-  cancellation on both backends in CI, including the installed SDK wheel.
-  An MCP call that times out now gives session cleanup its own timeout.
-- Resume read-only upstream jobs with `relayna.bridge.JobBridge` and
-  `RedisCheckpointStore`. Workers release their lease between polls and
-  reuse a saved result after interruption. For deferred work on Spooltail,
-  pair broker 0.1.0 with `relayna-install-spooltail --version 0.1.0`.
-  The installer still defaults to 0.0.8.
-- Authorize external writes with `relayna.bridge.EffectBridge`. Optional
-  reviewer approval and cancellation share a durable checkpoint with
-  dispatch. Ambiguous writes stop for reconciliation unless the upstream
-  guarantees safe retries with the same key.
-- Stream read-only GET feeds through `SSEBridge` and opt into cursor
-  recovery. Add an authenticated per-task WebSocket with
-  `status_websocket_router`. Existing SSE and status routes are unchanged.
-- Load an approved HTTP operation from YAML or OpenAPI 3.1 with the
-  optional `bridge-yaml` extra. Serve a cancellable read-only tool over
-  MCP Tasks 2026-07-28 with `bridge-mcp`.
+- Wrap a fixed, read-only GET or POST with `HTTPBridge`. Call an existing
+  Streamable HTTP tool with `MCPBridge` and the `bridge-mcp` extra.
+  The worker validates inputs and exposes only the mapped text result.
+- Resume read-only jobs with `JobBridge` and `RedisCheckpointStore`.
+  Workers release their leases between polls and recover saved results.
+- Authorize external changes with `EffectBridge`. A reviewer can approve
+  the exact request before dispatch. Ambiguous writes stop with
+  `outcome_unknown` unless the upstream guarantees safe retries by key.
+- Consume numbered SSE deltas with `SSEBridge`. Enable cursor recovery
+  for compatible feeds. Mount `status_websocket_router` to let authorized
+  readers resume from a Relayna event ID over WebSocket.
+- Import a single approved HTTPS operation from YAML or OpenAPI 3.1 with
+  `relayna.bridge.config.http_from_yaml` and the `bridge-yaml` extra.
+- Expose one cancellable read-only text service to MCP Tasks clients with
+  `relayna.bridge.tasks.task_server` and the `bridge-mcp` extra.
+- Run the [examples](https://github.com/Relayna/relayna-sdk/tree/sdk-v1.19.0/examples)
+  for HTTP, MCP, polling, approval, stream recovery, configuration and
+  agent-facing MCP Tasks. CI tests the source and installed wheel.
+
+### Upgrade notes
+
+- Existing portable services keep their envelopes, routes and stored
+  records. Use a new service name for each Bridge operation.
+- On Spooltail, jobs and approval waits require the 0.1.0 broker and
+  `relayna-install-spooltail --version 0.1.0`. The default installer
+  still selects 0.0.8. Use a private, persistent checkpoint store for
+  resumable jobs, streams and external writes.
 
 ## SDK 1.18.0 - 2026-12-17
 

@@ -1,18 +1,41 @@
 # Relayna SDK releases
 
-Use the **wheel** to add Relayna to an application. To run the repository
-examples, use the tagged checkout in the [RabbitMQ](quickstart-rabbitmq.md)
-or [Spooltail](quickstart-spooltail.md) guide. You only need one installation
-path per environment.
+Use the **wheel** to add Relayna to an application. For the original
+[RabbitMQ](quickstart-rabbitmq.md) and [Spooltail](quickstart-spooltail.md)
+quickstarts, use the checkout named in the corresponding guide. For Bridge,
+start with SDK 1.19.0. Choose one installation path per environment.
 
-## SDK 1.18.0 source build
+## SDK 1.19.0 and Relayna Bridge
+
+[Run a Bridge example](bridge-quickstart.md) from the 1.19.0 checkout
+or [choose an adapter](bridge.md) for your application. Existing 1.18.0
+services can upgrade without a data migration. Keep their existing
+workers and give each Bridge operation a dedicated service name.
+
+To try the new SDK before a release is published, run the following
+commands at the repository root in a clean Python 3.13+ environment.
+This builds the SDK locally. Use the [release instructions](#install-a-release)
+for published packages and verify the selected version includes Bridge.
+
+```bash
+uv build --wheel
+python -m pip install './dist/relayna-1.19.0-py3-none-any.whl[bridge-mcp,bridge-yaml]'
+python -c 'import relayna; from relayna.bridge import HTTPBridge; print(relayna.__version__)'
+```
+
+The version check should print `1.19.0`. Omit the extras for HTTP-only
+applications. For Spooltail add `spooltail` to the extras and install
+the matching native client. See the [setup matrix](bridge-quickstart.md#choose-a-backend)
+for broker versions and checkpoint requirements.
+
+## SDK 1.18.0 and portable services
 
 [Portable services](portable-services.md) let you choose the worker mode
 independently of the transport. Existing applications can keep using the
 previous APIs. Check the [discovery flags](portable-api.md) before offering
 feedback or restore controls. To wait without holding a lease on Spooltail,
-use the matching broker and client from the 0.1.0 source tree. The pinned
-installer still targets 0.0.8 for compatibility with existing applications.
+use the 0.1.0 broker and matching client. SDK 1.19.0 adds the installer
+option `--version 0.1.0`. It still selects 0.0.8 by default.
 
 ## Install a release
 
@@ -55,7 +78,7 @@ in the same environment. Run `deactivate` when finished.
 
 ## Which version does this guide cover?
 
-The captures use [SDK 1.17.0](https://github.com/Relayna/relayna-sdk/releases/tag/sdk-v1.17.0)
+The original quickstart captures use [SDK 1.17.0](https://github.com/Relayna/relayna-sdk/releases/tag/sdk-v1.17.0)
 at `9cca101`, the latest release and the tip of `main` when tested on
 2026-12-13. Both paths use released APIs. The example files and live tests
 live in the repository. Changes under **Unreleased** in the
@@ -64,15 +87,16 @@ apply to source checkouts until a release includes them.
 
 | Starting point | What to check |
 | --- | --- |
+| SDK 1.19.0 | Adds [Bridge](bridge.md). Use `bridge-mcp` for MCP, `bridge-yaml` for configuration imports and a matching 0.1.0 Spooltail pair for deferred work. |
+| SDK 1.18.0 | Introduces [portable services](portable-services.md) and shared HTTP routes on both backends. |
 | SDK 1.17.0 | Both examples run against the same package. `RetryPolicy` retains its existing imports. |
 | SDK 1.16.0 | Introduced resumable child waits and optional blocking claims. Positive waits require both Spooltail broker and client 0.0.8 or later. The SDK 1.17.0 installer pins client 0.0.8. [Polling and blocking](spooltail.md#wait-for-work-in-a-resident-worker) |
 | Before SDK 1.7.0 | Review the [Redis key rollout](redis-topologies.md#version-and-rollout-conditions) before sharing a namespace. The SDK does not migrate old keys. |
 | Flat imports or older AMQP messages | See [package imports](migration-v1-to-v2.md) and the [JSON transport migration](json-transport-migration.md). The import guide's “v2” names the module layout used in 1.17.0. |
 
-Spooltail has its own release cycle. [Spooltail 0.0.9](https://github.com/Relayna/relayna-spooltail/releases/tag/v0.0.9)
-is newer than the pair used here. For reproducible results, keep the broker
-at 0.0.8 with the client installed by SDK 1.17.0. These examples do not
-exercise the 0.0.9 dashboard or dead-letter reasons.
+Spooltail has its own release cycle. To reproduce the original captures,
+keep the broker at 0.0.8 with the client installed by SDK 1.17.0. For all
+Bridge demos, use the [0.1.0 setup](bridge-quickstart.md#spooltail).
 
 Earlier combined SDK and Studio packages remain in the
 [release archive](https://github.com/Relayna/relayna/releases).

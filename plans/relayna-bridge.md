@@ -7,11 +7,10 @@ server still handles one ordinary blocking HTTP request. Repeat the demo
 against an existing MCP tool, with the same client code and unchanged
 upstreams. Run both demos on Spooltail and RabbitMQ with Redis.
 
-Maintain this plan under [PLANS.md](../PLANS.md). Both adapters are a
-[source preview](../docs/bridge.md). The first release covers explicitly read-only HTTP
-operations and MCP tools. The preview also supports resumable read-only
-jobs and explicitly authorized writes. Optional streaming, configuration
-and agent integrations have separate acceptance tests.
+Maintain this plan under [PLANS.md](../PLANS.md). SDK 1.19.0 includes
+[Bridge adapters](../docs/bridge.md) for repeatable reads, resumable jobs,
+explicitly authorized writes and SSE feeds. The [walkthrough](../docs/bridge-quickstart.md)
+also covers WebSocket replay, configuration imports and agent-facing MCP Tasks.
 
 ## Progress
 

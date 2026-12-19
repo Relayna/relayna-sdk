@@ -1,0 +1,9 @@
+operationId: report
+method: POST
+url: https://reports.example/monthly
+inputSchema:
+  type: object
+  properties:
+    month: {type: string, maxLength: 7}
+  required: [month]
+  additionalProperties: false
