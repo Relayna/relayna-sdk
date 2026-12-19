@@ -16,8 +16,9 @@ from pydantic import Field, model_validator
 from .._portable_types import CursorGapError, FeedbackPendingError, MissingTaskError, SealedError, TransientError
 from ..consumer import RetryPolicy
 from ..contracts import InteractionDescriptor, InteractionMeta, InteractionRejected, TaskEnvelope
-from ..service import RelaynaService, ServiceContext
+from ..service import Handler, RelaynaService, ServiceContext
 from ..spooltail._interactions import _InteractionAuthorization
+from ..spooltail.worker import _PortableConsumer
 from ._base import BridgeFailure, require_deferral, task_arguments, validate_worker
 from ._checkpoints import Checkpoint, CheckpointStore, Record, checkpoint_prefix, digest
 
@@ -43,6 +44,11 @@ class _Effect(Record):
     result: str | None = Field(default=None, min_length=1)
     failure: Literal["unauthorized", "approval_denied", "expired", "outcome_unknown"] | None = None
 
+    @property
+    def interaction_revision(self) -> int:
+        # One review, including a denial. Checkpoint writes have their own counter.
+        return int(self.decision is not None)
+
     @model_validator(mode="after")
     def validate_effect(self) -> Self:
         if (self.state == "completed") != (self.result is not None) or (self.state == "failed") != (
@@ -63,6 +69,12 @@ class _Effect(Record):
 
 class _EffectService(RelaynaService):
     reserve_cancel: Callable[[str], Awaitable[None]]
+    recover_revision: Callable[[str], Awaitable[int]] | None = None
+
+    def _consumer(self, handler: Handler) -> _PortableConsumer:
+        consumer = super()._consumer(handler)
+        consumer._recover_revision = self.recover_revision
+        return consumer
 
     async def _cancel(self, task_id: str) -> None:
         # This compare-and-set and the worker's reservation are mutually exclusive.
@@ -148,6 +160,8 @@ class EffectBridge:
             spooltail_tls=spooltail_tls,
         )
         self.service.reserve_cancel = self._cancel
+        if gated:
+            self.service.recover_revision = self._recover_revision
 
     async def __aenter__(self) -> Self:
         if self._open:
@@ -173,6 +187,17 @@ class EffectBridge:
             question_id=uuid4().hex if self._prompt is not None else None,
             deadline_ms=_now_ms() + self._deadline_ms,
         )
+
+    async def _recover_revision(self, task_id: str) -> int:
+        # A decision may be durable even when the worker never published feedback.
+        with suppress(BridgeFailure):
+            record = await Checkpoint(self._store, self._prefix + task_id).load(_Effect)
+            if record is not None:
+                return record.interaction_revision
+        latest = await self.service.latest(task_id)
+        if latest is None:
+            return 0
+        return latest.event.get("meta", {}).get("interaction", {}).get("revision", 0)
 
     async def _cancel(self, task_id: str) -> None:
         checkpoint = Checkpoint(self._store, self._prefix + task_id)
@@ -236,6 +261,9 @@ class EffectBridge:
         ):
             raise BridgeFailure("checkpoint_mismatch")
 
+        if self._prompt is not None:
+            # A new lease may resume after the decision, even before feedback was published.
+            ctx._interaction_revision = record.interaction_revision
         if record.state == "cancelled":
             await ctx.publish_status(status="cancelled")
             return
@@ -311,14 +339,17 @@ class EffectBridge:
             except InteractionRejected as exc:
                 record = await cp.save(record, cursor=update.feedback_id)
                 await ctx.publish_interaction_decision(
-                    update, disposition="rejected", revision=int(record.decision is not None), reason=exc.reason
+                    update, disposition="rejected", revision=record.interaction_revision, reason=exc.reason
                 )
             else:
                 # A refusal received before the seal vetoes a prior approval.
                 record = await cp.save(
                     record, cursor=update.feedback_id, decision_id=update.feedback_id, decision=approved
                 )
-                await ctx.publish_interaction_decision(update, disposition="applied", revision=1)
+                ctx._interaction_revision = record.interaction_revision
+                await ctx.publish_interaction_decision(
+                    update, disposition="applied", revision=record.interaction_revision
+                )
         if record.decision is False:
             await self._fail(cp, record, "approval_denied")
         if record.decision is None:

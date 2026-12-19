@@ -95,7 +95,18 @@ async def test_approval_replay_and_denial(live, checkpoint_url, approved):
             assert (await client.post(path, json=command)).json() == receipt.json()
             await process(bridge)
             terminal = (await bridge.service.latest("t")).event
+            events = (await client.get("/history/t")).json()["events"]
+            assert events[-1] == (await client.get("/status/t")).json()["event"] == terminal
+            waiting, feedback, *after = events
+            assert waiting["meta"]["interaction"]["revision"] == 0
+            assert feedback["meta"]["interaction"]["revision"] == 1
+            assert [event["status"] for event in after] == (["running", "completed"] if approved else ["failed"])
+            assert all(event["meta"]["interaction"] == {"revision": 1} for event in after)
+            replay = await client.get("/events/t", headers={"Last-Event-ID": feedback["event_id"]})
+            data = [json.loads(line[6:]) for line in replay.text.splitlines() if line.startswith("data: ")]
+            assert [event for event in data if "event_id" in event] == after
             if approved:
+                assert after[0]["meta"]["bridge"] == {"phase": "dispatching"}
                 assert terminal["status"] == "completed" and terminal["result"] == {"text": "updated"}
                 assert send.await_count == 1
             else:
@@ -147,7 +158,7 @@ async def test_invalid_replies_never_authorize(live, checkpoint_url):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("stop", ["decision", "accepted", "completed", "deduplicated"])
+@pytest.mark.parametrize("stop", ["decision", "cancel_after_decision", "accepted", "completed", "deduplicated"])
 async def test_worker_lost_after_approval(live, checkpoint_url, stop):
     keys = []
 
@@ -167,7 +178,8 @@ async def test_worker_lost_after_approval(live, checkpoint_url, stop):
             before = stop in ("accepted", "deduplicated") and raw["state"] == "completed"
             if not before:
                 assert await persist(key, expected, value)
-            if before or (stop == "decision" and raw["decision"] and raw["state"] == "pending") or stop == raw["state"]:
+            decided = stop in ("decision", "cancel_after_decision") and raw["decision"] and raw["state"] == "pending"
+            if before or decided or stop == raw["state"]:
                 paused.set()
                 await asyncio.Future()
             return True
@@ -184,10 +196,18 @@ async def test_worker_lost_after_approval(live, checkpoint_url, stop):
         raw = json.loads(await db.get(f"relayna:bridge:test:{live}:t"))
         assert raw["decision"] and raw["decision_id"] == "reply" and raw["question_id"] == command["question_id"]
         second = effect(live, RedisCheckpointStore(db), change, **options)
-        async with second.service, second:
+        async with second.service, second, http(second) as client:
+            if stop == "cancel_after_decision":
+                assert (await client.post("/tasks/t/cancel")).status_code == 202
             await process(second)
             terminal = (await second.service.latest("t")).event
             history = [row.event for row in await second.service._client().history(f"{live}.status", "t")]
+        assert terminal["meta"]["interaction"] == {"revision": 1}
+        assert all(event["meta"]["interaction"]["revision"] == 1 for event in history[1:])
+        if stop == "cancel_after_decision":
+            assert [event["status"] for event in history] == ["waiting_for_approval", "cancelled"]
+            assert not keys
+            return
         if stop == "accepted":
             assert terminal["status"] == "failed" and terminal["meta"]["bridge"]["code"] == "outcome_unknown"
         else:
@@ -218,6 +238,7 @@ async def test_timeout_after_acceptance(live, checkpoint_url, idempotent):
                 await process(bridge)
             event = (await bridge.service.latest("t")).event
             assert len(accepted) == 1
+            assert event["meta"]["interaction"] == {"revision": 1}
             if idempotent:
                 assert event["status"] == "completed" and keys == list(accepted) * 2
             else:
@@ -226,7 +247,7 @@ async def test_timeout_after_acceptance(live, checkpoint_url, idempotent):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("when", ["queued", "waiting", "authorizing", "reserved"])
+@pytest.mark.parametrize("when", ["queued", "before_review", "waiting", "authorizing", "reserved"])
 async def test_cancel_race(live, checkpoint_url, when):
     started = asyncio.Event()
     release = asyncio.Event()
@@ -247,7 +268,7 @@ async def test_cancel_race(live, checkpoint_url, when):
         bridge = effect(live, RedisCheckpointStore(db), send, authorize=authorize, gated=when != "queued")
         async with bridge.service, bridge, http(bridge) as client, asyncio.TaskGroup() as group:
             assert (await client.post("/tasks/missing/cancel")).status_code == 404
-            if when == "queued":
+            if when in ("queued", "before_review"):
                 await bridge.service.submit("t", ARGS)
             else:
                 cmd = await ask(bridge, client)
@@ -258,11 +279,16 @@ async def test_cancel_race(live, checkpoint_url, when):
             response = await client.post("/tasks/t/cancel")
             release.set()
             assert response.status_code == (409 if when == "reserved" else 202), response.text
-            if when in ("queued", "waiting"):
+            if when in ("queued", "before_review", "waiting"):
                 await process(bridge)
             else:
                 await worker
             event = (await bridge.service.latest("t")).event
+            if when == "queued":
+                assert "interaction" not in event["meta"]
+            else:
+                revision = 0 if when in ("before_review", "waiting") else 1
+                assert event["meta"]["interaction"] == {"revision": revision}
             if when == "reserved":
                 assert event["status"] == "completed"
                 send.assert_awaited_once()
@@ -335,12 +361,37 @@ async def test_checkpoint_outage(live, checkpoint_url, stage):
             await process(bridge)
             latest = (await bridge.service.latest("t")).event
             assert latest["status"] == "failed" and "secret" not in json.dumps(latest)
+            assert "interaction" not in latest["meta"]
             if stage == "completed":
                 assert latest["meta"]["bridge"]["code"] == "outcome_unknown"
                 send.assert_awaited_once()
             else:
                 assert latest["meta"]["bridge"]["code"] == "checkpoint_unavailable"
                 send.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reviewed", [False, True])
+async def test_checkpoint_unavailable_keeps_last_public_revision(live, checkpoint_url, reviewed):
+    async with asyncio.timeout(12), Redis.from_url(checkpoint_url) as db:
+        store = RedisCheckpointStore(db)
+        send = AsyncMock(side_effect=TimeoutError)
+        retry = RetryPolicy(max_retries=1, delay_ms=10) if reviewed else None
+        bridge = effect(live, store, send, idempotent=True, retry_policy=retry)
+        async with bridge.service, bridge, http(bridge) as client:
+            if reviewed:
+                await reply(client, await ask(bridge, client))
+                await process(bridge)
+                assert (await bridge.service.latest("t")).event["status"] == "running"
+            else:
+                await bridge.service.submit("t", ARGS)
+            store.read = AsyncMock(side_effect=ConnectionError("private"))
+            await process(bridge)
+            terminal = (await bridge.service.latest("t")).event
+            assert terminal["status"] == "failed"
+            assert terminal["meta"]["bridge"] == {"code": "checkpoint_unavailable"}
+            assert terminal["meta"]["interaction"] == {"revision": int(reviewed)}
+            assert send.await_count == int(reviewed)
 
 
 @pytest.mark.asyncio
@@ -364,7 +415,9 @@ async def test_cancel_wins_between_seal_and_reservation(live, checkpoint_url):
             await reply(client, await ask(bridge, client))
             await process(bridge)
             assert responses == [202, 202]
-            assert (await bridge.service.latest("t")).event["status"] == "cancelled"
+            event = (await bridge.service.latest("t")).event
+            assert event["status"] == "cancelled"
+            assert event["meta"]["interaction"] == {"revision": 1}
             send.assert_not_awaited()
 
 

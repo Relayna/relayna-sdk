@@ -12,7 +12,7 @@ Use Python 3.13+, Git, uv and Docker.
 [Install the SDK in an application](releases.md#install-a-release) ·
 [Compare versions](releases.md#which-version-does-this-guide-cover)
 
-## Try Relayna Bridge in SDK 1.19.0
+## Try Relayna Bridge in SDK 1.19.1
 
 Turn an existing API or MCP tool into a task that an agent can follow
 across disconnects. [Run the stream recovery example](bridge-quickstart.md)

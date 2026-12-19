@@ -13,17 +13,17 @@ Only an upstream that produces deltas can provide incremental text.
 
 ## Prepare the checkout
 
-Use Python 3.13 or 3.14, uv and the SDK 1.19.0 checkout. Run commands
+Use Python 3.13 or 3.14, uv and the SDK 1.19.1 checkout. Run commands
 from its root in Bash or Zsh. The earlier quickstart checkouts predate
 Bridge. The examples live in the repository. To add the SDK to your own
-application, see [wheel installation](releases.md#sdk-1190-and-relayna-bridge).
+application, see [wheel installation](releases.md#sdk-1191-and-relayna-bridge).
 
 ```bash
 make sync
 .venv/bin/python -c 'import relayna; print(relayna.__version__)'
 ```
 
-Expect `1.19.0`. The development environment includes the optional
+Expect `1.19.1`. The development environment includes the optional
 Python packages used in these demos. Use the virtual environment's
 executables below to keep any separately installed Spooltail client.
 
