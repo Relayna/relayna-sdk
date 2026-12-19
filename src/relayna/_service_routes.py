@@ -101,7 +101,7 @@ def service_router(service: RelaynaService) -> APIRouter:
                 status = await service.latest(task_id)
                 if status and status.event.get("status") in ("completed", "failed", "cancelled"):
                     raise HTTPException(409, "Task is already terminal")
-                await service._client().publish(f"{service.name}.cancel", {"task_id": task_id, "event_id": "cancel"})
+                await service._cancel(task_id)
             return {"task_id": task_id}
 
     if profile.mode != "standard":

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import re
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -13,8 +12,8 @@ from typing import Any, Literal, Self
 from ..consumer import RetryPolicy
 from ..contracts import InteractionDescriptor, TaskEnvelope
 from ..service import ServiceContext
-from ._base import BridgeFailure, ReadService
-from ._checkpoints import Checkpoint, CheckpointStore, JobRecord, digest
+from ._base import BridgeFailure, ReadService, require_deferral, task_arguments
+from ._checkpoints import Checkpoint, CheckpointStore, JobRecord, checkpoint_prefix, digest
 
 
 @dataclass(frozen=True)
@@ -58,12 +57,9 @@ class JobBridge(ReadService):
         lease_ms: int = 30_000,
         spooltail_tls: bool = False,
     ):
-        if not all(
-            re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", value) for value in (deployment, operation_version)
-        ):
-            raise ValueError("Invalid deployment or operation version")
-        if not isinstance(checkpoints, CheckpointStore) or not callable(submit) or not callable(poll):
-            raise ValueError("Provide a checkpoint store and submit and poll callbacks")
+        self._prefix = checkpoint_prefix(checkpoints, deployment, name, operation_version)
+        if not callable(submit) or not callable(poll):
+            raise ValueError("Provide submit and poll callbacks")
         if type(idempotent_submit) is not bool or (not idempotent_submit and not callable(reconcile)):
             raise ValueError("Require upstream idempotency or reconciliation by request key")
         if reconcile is not None and not callable(reconcile):
@@ -87,7 +83,6 @@ class JobBridge(ReadService):
         )
         if not 0.001 <= self._timeout <= 31_536_000:
             raise ValueError("Job timeout must be between one millisecond and 365 days")
-        self._prefix = f"relayna:bridge:{deployment}:{name}:"
         self._version = operation_version
         self._store = checkpoints
         self._submit = submit
@@ -101,11 +96,7 @@ class JobBridge(ReadService):
     async def __aenter__(self) -> Self:
         if self._open:
             raise RuntimeError("Bridge already open")
-        if self.service.profile.backend == "spooltail":
-            import relayna_spooltail as native  # ty: ignore[unresolved-import]
-
-            if not hasattr(native.SettlementAction, "DEFER") or not hasattr(native.Lease, "deferrals"):
-                raise RuntimeError("JobBridge requires a Spooltail broker and client with DEFER (0.1.0)")
+        require_deferral(self.service)
         self._open = True
         return self
 
@@ -118,7 +109,7 @@ class JobBridge(ReadService):
         if not self._open:
             raise RuntimeError("Open JobBridge before running the worker")
         try:
-            arguments = self._arguments(task)
+            arguments = task_arguments(self.service, task)
             fingerprint = digest(task.payload)
         except ValueError:
             await context.publish_status(status="failed", meta={"bridge": {"code": "invalid_input"}})
@@ -136,7 +127,7 @@ class JobBridge(ReadService):
     async def _advance(
         self, checkpoint: Checkpoint, fingerprint: str, arguments: dict[str, Any], context: ServiceContext
     ) -> None:
-        record = await checkpoint.load()
+        record = await checkpoint.load(JobRecord)
         key = digest([checkpoint.key, self._version])
         if record is None:
             if context.deferrals or (context.redelivered and self._reconcile is not None):

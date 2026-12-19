@@ -1,4 +1,4 @@
-# Wrap a read-only HTTP endpoint, MCP tool or job
+# Wrap a legacy API or MCP tool with Relayna Bridge
 
 An agent can submit a report request, disconnect and pick up the result
 later. The original server receives a GET, POST or [MCP tool call](#call-an-existing-mcp-tool). Relayna
@@ -8,9 +8,10 @@ If the server returns a job ID before the report is ready, use
 [JobBridge](#resume-an-external-job) to poll it across worker restarts.
 
 Use this checkout for the preview. The published 1.18.0 wheel predates
-`relayna.bridge`. Only wrap operations that are safe to repeat. Even a
-worker with retries disabled can lose its lease after the upstream has
-processed a request.
+`relayna.bridge`. Use HTTPBridge, MCPBridge and JobBridge only for
+repeatable reads. For changes to external state, use
+[EffectBridge](#authorize-an-external-write) with explicit authorization,
+a durable reservation and optional approval.
 
 ## Run the report demo
 
@@ -380,3 +381,120 @@ matching service state. Test restores in an isolated environment.
 A terminal failure remains in Relayna history. Restoring a checkpoint
 alone does not reopen a completed or failed task. Never clear a checkpoint
 to force submission of an uncertain job.
+
+## Authorize an external write
+
+Use `EffectBridge` for one fixed operation that changes external state.
+For example, a shipping API accepts a POST and immediately schedules a
+shipment. If the response disappears, repeating that POST could schedule
+two shipments. Bridge reserves the write durably before dispatch. By
+default, a replacement worker treats a reservation with no result as
+an unknown outcome and stops.
+
+### Try an approval
+
+Configure a disposable backend and set `BRIDGE_REDIS_URL` to your private
+checkpoint store, as in the [job demo](#resume-an-external-job). On
+Spooltail, approval waits need the **0.1.0 broker and client** for deferred
+delivery. Run `.venv/bin/relayna-install-spooltail --version 0.1.0` after
+syncing. Use a unique service name for this single-user demo and keep
+other workers off its queue.
+
+```bash
+export BRIDGE_NAME="ship-demo-$(date +%s)"
+.venv/bin/python -I examples/bridge_effects.py
+```
+
+Enter `y` to schedule one simulated shipment. Any other answer denies
+the operation and produces `failed` with `meta.bridge.code=approval_denied`.
+[The example](https://github.com/Relayna/relayna-sdk/blob/main/examples/bridge_effects.py)
+uses two in-process HTTP applications. Only the configured broker and
+checkpoint store receive network traffic. It trusts one generated task
+ID, one known order and a temporary reviewer token.
+
+### Configure the worker and API
+
+Pass `side_effects="external"`, an input descriptor with `actions=[]`,
+a deployment name, an operation version and a shared
+[checkpoint store](#protect-and-restore-checkpoints). Discovery reports
+the external effect. Every worker and API instance must use the same
+configuration and store. Run the worker inside `async with bridge.service, bridge` and call `await bridge.service.run_forever(bridge.handle)`.
+
+- Implement `async authorize(task_id, arguments)` against a trusted grant
+  for this exact task and input. Return `True` to permit dispatch. The
+  worker rechecks this policy before each attempt. An exception, timeout
+  or any other return value blocks the call. Use a trusted identity store
+  for grants. A task ID supplied by a client is insufficient proof.
+- Set `approval_prompt` to a public question and supply
+  `async authorize_interaction(request, task_id, command)` to verify the
+  reviewer and task access. Show the reviewer the exact operation and
+  arguments from a trusted record before they decide. The public prompt
+  is fixed for this service. Bridge adds the `approve` action. If the
+  worker policy alone suffices, explicitly set `approval_prompt=None` and
+  omit `authorize_interaction`. This selects standard mode.
+- Implement `async dispatch(arguments, request_key)` with one call to the
+  fixed destination. Keep credentials in the worker. Disable automatic
+  client retries and redirects. Return only public, nonempty text
+  (65,536 UTF-8 bytes by default, at most 131,072). Bridge saves the text
+  before publishing completion. The callback can wrap an HTTP call or
+  an existing tool client.
+- Mount `bridge.service.router()` behind application authentication and
+  per-task authorization for submission, lookup, replay and cancellation.
+  Keep broker and store access private. Raw broker messages bypass the
+  API's access and cancellation checks.
+
+In interactive mode, follow the task until `waiting_for_approval`. Read
+`meta.interaction.question.id` and `meta.interaction.revision`. POST the
+following shape to `/tasks/{task_id}/interactions` with those values and
+a fresh interaction ID. Reuse the same ID and body for a transport retry.
+
+```json
+{
+  "interaction_id": "review-42",
+  "action": "approve",
+  "question_id": "replace-with-current-question-id",
+  "expected_revision": 0,
+  "input": {"approved": true}
+}
+```
+
+A 202 receipt means the broker accepted the reply. Follow status for
+the worker's decision. A missing revision, stale revision or mismatched
+question cannot grant permission. The worker records the decision against
+the task payload and operation version, then seals the feedback journal.
+An accepted, valid denial before sealing overrides approval. Extra
+approvals never authorize a second operation. The worker returns the
+lease between checks (`approval_check_ms=1000` by default).
+`deadline_seconds` defaults to 3,600 from the first checkpoint and includes
+approval time. The per-call timeout defaults to 60 seconds.
+
+Use `POST /tasks/{task_id}/cancel`. A successful cancellation reserves
+the same checkpoint that dispatch needs, so a worker cannot start the
+write even if broker notification is delayed. A 409 means the request
+did not win, for example because dispatch was already reserved. Check
+the task status before acting. Cancellation cannot undo a remote change.
+
+### Reconcile uncertain writes
+
+Leave `idempotent=False` unless the upstream durably deduplicates the
+provided key for the full recovery window and returns the same result.
+Only then set `idempotent=True`, pass `request_key` unchanged to that
+upstream on every attempt and configure a bounded `RetryPolicy`. A lost
+lease can cause redelivery even with zero configured retries.
+
+If a response is lost, invalid or too large, or the worker cannot record
+the result after sending, look for `failed` with
+`meta.bridge.code=outcome_unknown`. Treat an unfinished reservation the
+same way. **Stop automatic resubmission.** Preserve the checkpoint and
+use its private `request_key`, task ID and business identifiers to inspect
+the upstream ledger. Record the verified outcome. If the write succeeded,
+use that result. If an operator confirms it never ran, create a new task
+with a fresh authorization and any required approval. If still uncertain,
+keep it blocked for manual reconciliation. Never delete a reservation to
+force a retry.
+
+On `checkpoint_mismatch`, `checkpoint_unavailable`, `checkpoint_conflict`
+or `feedback_gap`, inspect storage, ownership and retained history before
+resuming. Back up service state and checkpoints together. Resume only
+after verifying their consistency with the upstream. A restored checkpoint
+cannot reopen a terminal task.

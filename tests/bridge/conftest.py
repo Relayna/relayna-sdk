@@ -2,8 +2,10 @@
 
 import asyncio
 import json
+import os
 from dataclasses import dataclass, field
 
+import pytest
 import pytest_asyncio
 
 
@@ -111,3 +113,13 @@ async def mcp_reports(serve_mcp):
             yield reports
         finally:
             reports.release.set()
+
+
+@pytest.fixture
+def checkpoint_url():
+    url = os.getenv("RELAYNA_TEST_REDIS_URL")
+    if not url:
+        if os.getenv("RELAYNA_TEST_REQUIRE_LIVE") == "1":
+            pytest.fail("Missing disposable checkpoint store")
+        pytest.skip("Set RELAYNA_TEST_REDIS_URL for checkpoint recovery")
+    return url

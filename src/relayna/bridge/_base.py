@@ -1,4 +1,4 @@
-"""Shared delivery rules for repeatable, read-only operations."""
+"""Shared Bridge configuration and delivery rules."""
 
 from __future__ import annotations
 
@@ -21,6 +21,38 @@ class BridgeFailure(Exception):
         self.retryable = retryable
 
 
+def validate_worker(timeout_seconds: float, lease_ms: int, retry_policy: RetryPolicy | None) -> None:
+    if type(timeout_seconds) not in (int, float) or not isfinite(timeout_seconds) or timeout_seconds <= 0:
+        raise ValueError("timeout_seconds must be positive and finite")
+    if type(lease_ms) is not int or not 1 <= lease_ms <= 3_600_000:
+        raise ValueError("lease_ms must be between 1 and 3600000")
+    if retry_policy is not None and (
+        type(retry_policy.max_retries) is not int
+        or retry_policy.max_retries < 0
+        or type(retry_policy.delay_ms) is not int
+        or not 0 <= retry_policy.delay_ms <= 3_600_000
+        or retry_policy.retry_priority_step is not None
+    ):
+        raise ValueError("Invalid portable retry policy")
+
+
+def task_arguments(service: RelaynaService, task: TaskEnvelope) -> dict[str, Any]:
+    descriptor = service.descriptor
+    if task.service is not None and task.service != service.name:
+        raise ValueError
+    descriptor.validate_submission(task.task_id, task.payload)
+    # The envelope may also have parent lineage. Only map declared inputs.
+    return {k: v for k, v in task.payload.items() if k in descriptor.input_schema.properties}
+
+
+def require_deferral(service: RelaynaService) -> None:
+    if service.profile.backend == "spooltail":
+        import relayna_spooltail as native  # ty: ignore[unresolved-import]
+
+        if not hasattr(native.SettlementAction, "DEFER") or not hasattr(native.Lease, "deferrals"):
+            raise RuntimeError("Deferral requires a Spooltail broker and client with DEFER (0.1.0)")
+
+
 class ReadService:
     def __init__(
         self,
@@ -37,18 +69,7 @@ class ReadService:
     ):
         if side_effects != "read_only":
             raise ValueError("Bridge requires an operation safe to repeat")
-        if type(timeout_seconds) not in (int, float) or not isfinite(timeout_seconds) or timeout_seconds <= 0:
-            raise ValueError("timeout_seconds must be positive and finite")
-        if type(lease_ms) is not int or not 1 <= lease_ms <= 3_600_000:
-            raise ValueError("lease_ms must be between 1 and 3600000")
-        if retry_policy is not None and (
-            type(retry_policy.max_retries) is not int
-            or retry_policy.max_retries < 0
-            or type(retry_policy.delay_ms) is not int
-            or not 0 <= retry_policy.delay_ms <= 3_600_000
-            or retry_policy.retry_priority_step is not None
-        ):
-            raise ValueError("Invalid portable retry policy")
+        validate_worker(timeout_seconds, lease_ms, retry_policy)
         self._timeout = timeout_seconds
         self.service = RelaynaService(
             name=name,
@@ -62,14 +83,6 @@ class ReadService:
             spooltail_tls=spooltail_tls,
         )
 
-    def _arguments(self, task: TaskEnvelope) -> dict[str, Any]:
-        descriptor = self.service.descriptor
-        if task.service is not None and task.service != self.service.name:
-            raise ValueError
-        descriptor.validate_submission(task.task_id, task.payload)
-        # The envelope may also have parent lineage. Only map declared inputs.
-        return {k: v for k, v in task.payload.items() if k in descriptor.input_schema.properties}
-
 
 class ReadBridge(ReadService, ABC):
     @abstractmethod
@@ -78,7 +91,7 @@ class ReadBridge(ReadService, ABC):
     async def handle(self, task: TaskEnvelope, context: ServiceContext) -> None:
         """Run as a RelaynaService handler. The worker owns retry and settlement."""
         try:
-            arguments = self._arguments(task)
+            arguments = task_arguments(self.service, task)
         except ValueError:
             await context.publish_status(status="failed", meta={"bridge": {"code": "invalid_input"}})
             return

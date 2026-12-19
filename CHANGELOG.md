@@ -20,6 +20,10 @@ All notable changes to this project will be documented in this file.
   reuse a saved result after interruption. For deferred work on Spooltail,
   pair broker 0.1.0 with `relayna-install-spooltail --version 0.1.0`.
   The installer still defaults to 0.0.8.
+- Authorize external writes with `relayna.bridge.EffectBridge`. Optional
+  reviewer approval and cancellation share a durable checkpoint with
+  dispatch. Ambiguous writes stop for reconciliation unless the upstream
+  guarantees safe retries with the same key.
 
 ## SDK 1.18.0 - 2026-12-17
 

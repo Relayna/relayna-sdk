@@ -195,16 +195,16 @@ jobs:
           RELAYNA_TEST_QUICKSTARTS: "1"
         run: .venv/bin/python -I -m pytest -q tests/test_quickstarts_live.py
 
-      - name: Check existing Bridge workers and job rejection on the default pair
+      - name: Check existing Bridge workers and reject unsupported deferral on the default pair
         env:
           RELAYNA_TEST_REQUIRE_LIVE: "1"
           RELAYNA_TEST_SPOOLTAIL_TARGET: 127.0.0.1:7443
           RELAYNA_TEST_SPOOLTAIL_WS_URL: ws://127.0.0.1:7474/ws
         run: |
-          .venv/bin/python -I -m pytest -q -rs tests/bridge --ignore=tests/bridge/test_jobs.py -k spooltail
-          .venv/bin/python -I -m pytest -q tests/bridge/test_jobs.py -k "job_support_matches_client and spooltail"
+          .venv/bin/python -I -m pytest -q -rs tests/bridge --ignore=tests/bridge/test_jobs.py --ignore=tests/bridge/test_effects.py -k spooltail
+          .venv/bin/python -I -m pytest -q tests/bridge/test_jobs.py tests/bridge/test_effects.py -k "support_matches_client and spooltail"
 
-      - name: Install the matching client for deferred jobs
+      - name: Install the matching client for deferred jobs and approvals
         env:
           GH_TOKEN: ${{ github.token }}
         run: .venv/bin/relayna-install-spooltail --version 0.1.0
