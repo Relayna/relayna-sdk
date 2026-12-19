@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import json
-import re
-from collections.abc import Callable, Mapping
 from contextlib import aclosing
 from types import TracebackType
 from typing import Any, Literal, Self
@@ -14,24 +12,7 @@ import httpx
 from ..consumer import RetryPolicy
 from ..contracts import InteractionDescriptor
 from ._base import BridgeFailure, ReadBridge
-
-
-def _endpoint(value: str) -> httpx.URL:
-    try:
-        url = httpx.URL(value)
-    except (httpx.InvalidURL, ValueError):
-        raise ValueError("Invalid upstream URL") from None
-    local = url.scheme == "http" and url.host in {"127.0.0.1", "::1", "localhost"}
-    if (
-        not url.host
-        or (url.scheme != "https" and not local)
-        or url.userinfo
-        or url.query
-        or url.fragment
-        or (url.port is not None and not 1 <= url.port <= 65535)
-    ):
-        raise ValueError("Use a fixed HTTPS URL without credentials, query or fragment (HTTP allowed on loopback)")
-    return url
+from ._remote import HeaderProvider, endpoint, load_headers
 
 
 class HTTPBridge(ReadBridge):
@@ -51,7 +32,7 @@ class HTTPBridge(ReadBridge):
         method: Literal["GET", "POST"],
         url: str,
         result_field: str | None = None,
-        headers: Callable[[], Mapping[str, str]] | None = None,
+        headers: HeaderProvider | None = None,
         timeout_seconds: float = 60,
         max_response_bytes: int = 65_536,
         backend: str | None = None,
@@ -60,7 +41,7 @@ class HTTPBridge(ReadBridge):
         lease_ms: int = 30_000,
         spooltail_tls: bool = False,
     ):
-        self._url = _endpoint(url)
+        self._url = endpoint(url)
         if method not in ("GET", "POST"):
             raise ValueError("Expected GET or POST")
         if result_field is not None and (not isinstance(result_field, str) or not result_field):
@@ -90,15 +71,7 @@ class HTTPBridge(ReadBridge):
     async def __aenter__(self) -> Self:
         if self._transport is not None:
             raise RuntimeError("Bridge already open")
-        try:
-            headers = httpx.Headers(self._provider() if self._provider is not None else {})
-            for key, value in headers.multi_items():
-                if key != "authorization" and not re.fullmatch(r"x-[a-z0-9_-]+", key):
-                    raise ValueError
-                if not value.isascii() or not value.isprintable() or value.strip() != value or not value:
-                    raise ValueError
-        except Exception:
-            raise ValueError("Cannot load worker Authorization or X- headers") from None
+        headers = load_headers(self._provider)
         # The transport has no cookie jar, redirect processing or client URL logging.
         self._transport = httpx.AsyncHTTPTransport(trust_env=False, retries=0, limits=httpx.Limits(max_connections=1))
         self._headers = headers

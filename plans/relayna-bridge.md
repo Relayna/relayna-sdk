@@ -7,7 +7,7 @@ server still handles one ordinary blocking HTTP request. Repeat the demo
 against an existing MCP tool, with the same client code and unchanged
 upstreams. Run both demos on Spooltail and RabbitMQ with Redis.
 
-Maintain this plan under [PLANS.md](../PLANS.md). The HTTP adapter is a
+Maintain this plan under [PLANS.md](../PLANS.md). Both adapters are a
 [source preview](../docs/bridge.md). The first release covers explicitly read-only HTTP
 operations and MCP tools. Polling jobs, writes and additional transports
 have separate acceptance tests and can ship later.
@@ -20,7 +20,9 @@ have separate acceptance tests and can ship later.
   and verified the reconnect demo with an ordinary handler in step 1.
 - [x] 2026-12-19 — Implemented the HTTP adapter and ran the reconnect
   demo against both backends in step 2.
-- [ ] Next, add the MCP client in step 3 and verify the first release in step 4.
+- [x] 2026-12-19 — Added the optional MCP client in step 3 and tested
+  both current and older Streamable HTTP servers.
+- [ ] Next, verify the first release across source and wheel jobs in step 4.
 - [ ] Implement durable job recovery in step 5 before enabling writes in step 6.
 - [ ] Evaluate and test the optional extensions in step 7 independently.
 
@@ -31,6 +33,9 @@ have separate acceptance tests and can ship later.
   checkout at `785fbf5` has identical SDK source and package metadata.
 - [The MCP dispatcher](../src/relayna/mcp/server.py) invokes local Python
   callables. Calling an external MCP server needs a client.
+- The Python MCP 2.4 client can repeat a call on a header mismatch. Use
+  the negotiated session's single call after checking the listing so a
+  refreshed schema cannot bypass validation on a resend.
 - [The worker](../src/relayna/spooltail/worker.py) renews leases, buffers
   terminal events until return and defaults a normal return to success.
   A lost lease can cause redelivery even with zero configured retries.
@@ -319,3 +324,13 @@ one upstream POST per task. Interrupting a worker before terminal commit
 led to two calls for that task, as expected for a repeatable read. The
 adapter accepts only explicit read-only configuration. Keep the same
 restriction when adding MCP tools.
+
+Step 3 adds [the MCP worker](../src/relayna/bridge/_mcp.py). All 94
+Bridge tests passed against the Python 3.13 wheel on both backends.
+The base wheel mounted the task API without the MCP client. A worker
+without the extra reported how to install it. The contract demo used
+the official MCP server, while a separate loopback server exercised
+the 2025-06-18 handshake, session loss and cleanup. A worker interrupted
+after the tool returned had to repeat the read in a fresh session.
+The [current limits](../docs/bridge.md#check-tool-compatibility) include
+one text block, a flat input schema and a maximum of 16 listing pages.

@@ -48,3 +48,50 @@ async def reports():
                 yield reports
             finally:
                 reports.release.set()
+
+
+@pytest_asyncio.fixture
+async def serve_mcp():
+    """Serve MCP over TCP on a kernel-assigned loopback port."""
+    import socket
+    from contextlib import asynccontextmanager
+
+    import uvicorn
+
+    @asynccontextmanager
+    async def serve(app):
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            server = uvicorn.Server(uvicorn.Config(app, log_config=None, access_log=False, ws="none"))
+            async with asyncio.TaskGroup() as group:
+                group.create_task(server.serve(sockets=[sock]))
+                try:
+                    async with asyncio.timeout(5):
+                        while not server.started:
+                            await asyncio.sleep(0.01)
+                    yield f"http://127.0.0.1:{sock.getsockname()[1]}/mcp"
+                finally:
+                    server.should_exit = True
+
+    return serve
+
+
+@pytest_asyncio.fixture
+async def mcp_reports(serve_mcp):
+    from mcp.server import MCPServer
+
+    reports = ReportServer()
+    server = MCPServer("reports", log_level=None)
+
+    @server.tool(structured_output=False)
+    async def monthly(month: str) -> str:
+        reports.requests.append({"month": month})
+        reports.started.set()
+        await reports.release.wait()
+        return "November report"
+
+    async with serve_mcp(server.streamable_http_app()) as reports.url:
+        try:
+            yield reports
+        finally:
+            reports.release.set()

@@ -177,3 +177,18 @@ async def test_http_bridge_report(live, reports):
     )
     async with bridge:
         await check_report(bridge.service, bridge.handle, reports)
+
+
+@pytest.mark.asyncio
+async def test_mcp_bridge_report(live, mcp_reports):
+    from relayna.bridge import MCPBridge
+
+    bridge = MCPBridge(
+        name=live,
+        descriptor=DESCRIPTOR,
+        server=mcp_reports.url,
+        tool="monthly",
+        side_effects="read_only",
+    )
+    async with bridge:
+        await check_report(bridge.service, bridge.handle, mcp_reports)

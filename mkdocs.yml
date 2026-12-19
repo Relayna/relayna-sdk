@@ -42,7 +42,7 @@ nav:
   - Build a service:
       - Portable services (preview): portable-services.md
       - Portable HTTP API v1: portable-api.md
-      - HTTP Bridge (preview): bridge.md
+      - Relayna Bridge (preview): bridge.md
       - RabbitMQ integration: getting-started.md
       - Spooltail integration: spooltail.md
       - Interactive tasks: interactive-tasks.md
