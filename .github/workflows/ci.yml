@@ -182,7 +182,7 @@ jobs:
       - name: Install the built SDK wheel with locked dependencies
         run: |
           uv build --wheel
-          uv sync --locked --extra dev --extra bridge-mcp --extra spooltail --no-install-project
+          uv sync --locked --extra dev --extra bridge-mcp --extra bridge-yaml --extra spooltail --no-install-project
           uv pip install --no-deps dist/*.whl
       - name: Install the pinned Spooltail client
         env:
@@ -198,6 +198,7 @@ jobs:
       - name: Check existing Bridge workers and reject unsupported deferral on the default pair
         env:
           RELAYNA_TEST_REQUIRE_LIVE: "1"
+          RELAYNA_TEST_REDIS_URL: redis://127.0.0.1:6379/0
           RELAYNA_TEST_SPOOLTAIL_TARGET: 127.0.0.1:7443
           RELAYNA_TEST_SPOOLTAIL_WS_URL: ws://127.0.0.1:7474/ws
         run: |

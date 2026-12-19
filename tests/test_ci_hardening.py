@@ -28,7 +28,7 @@ def test_ci_verifies_bridge_source_and_installed_wheel() -> None:
     source, wheel = read_workflow("ci.yml").split("  quickstarts:", 1)
     assert "coverage report --include='src/relayna/bridge/*' --no-skip-covered --fail-under=95.01" in source
     assert '"relayna.bridge"' in source
-    assert "--extra bridge-mcp --extra spooltail --no-install-project" in wheel
+    assert "--extra bridge-mcp --extra bridge-yaml --extra spooltail --no-install-project" in wheel
     assert any("python -I -m pytest" in line and "tests/bridge" in line for line in wheel.splitlines())
     for job in (source, wheel):
         assert 'RELAYNA_TEST_REQUIRE_LIVE: "1"' in job
