@@ -9,8 +9,8 @@ upstreams. Run both demos on Spooltail and RabbitMQ with Redis.
 
 Maintain this plan under [PLANS.md](../PLANS.md). Both adapters are a
 [source preview](../docs/bridge.md). The first release covers explicitly read-only HTTP
-operations and MCP tools. Polling jobs, writes and additional transports
-have separate acceptance tests and can ship later.
+operations and MCP tools. The preview also supports resumable read-only
+jobs. Writes and additional transports have separate acceptance tests.
 
 ## Progress
 
@@ -24,7 +24,9 @@ have separate acceptance tests and can ship later.
   both current and older Streamable HTTP servers.
 - [x] 2026-12-19 — Verified source and wheel recovery in step 4 and
   required the same live Bridge tests in CI.
-- [ ] Implement durable job recovery in step 5 before enabling writes in step 6.
+- [x] 2026-12-19 — Implemented durable job recovery and verified worker
+  replacement after upstream acceptance in step 5.
+- [ ] Next, require authorization and support approval-gated writes in step 6.
 - [ ] Evaluate and test the optional extensions in step 7 independently.
 
 ## Surprises & Discoveries
@@ -44,9 +46,10 @@ have separate acceptance tests and can ship later.
 - [The worker](../src/relayna/spooltail/worker.py) renews leases, buffers
   terminal events until return and defaults a normal return to success.
   A lost lease can cause redelivery even with zero configured retries.
-- [The pinned Spooltail pair](../docs/portable-services.md) supports ordinary
-  work but lacks deferred settlement. Test job deferral separately with a
-  matching broker and native client that support `DEFER` and `Lease.deferrals`.
+- [The default Spooltail pair](../docs/portable-services.md) supports ordinary
+  work but lacks deferred settlement. Spooltail 0.1.0 already supplies both
+  `DEFER` and `Lease.deferrals`. Ping does not report broker capabilities.
+  A newer client can connect to an older broker that rejects deferral.
 
 ## Decision Log
 
@@ -64,10 +67,14 @@ have separate acceptance tests and can ship later.
   SSE covers progress and reconnect on either backend. Spooltail's native
   feedback WebSocket remains separate. Calling an MCP server and serving
   MCP to agents are distinct features.
-- Ship Python configuration first. Avoid adding a scheduler, a custom
-  queue, new broker requirements or an external state store for reads.
+- Ship Python configuration first. Keep one-shot reads independent of a
+  checkpoint store. Jobs use a separate namespace and the broker's timer.
   A worker processes one lease at a time. Limit parallel calls by bounding
   worker replicas per service and document that this is no global rate limit.
+- Require an explicit upstream idempotency guarantee or a reconciliation
+  callback. Store intent before dispatch. On Spooltail, first save a ready
+  record and require a counted deferral before calling the upstream.
+  Leave the default client unchanged for existing deployments.
 
 ## Caller experience
 
@@ -217,7 +224,7 @@ wheel with a real loopback upstream. Run these checks with all four
 
 ```bash
 uv sync --locked --extra dev --extra spooltail --extra bridge-mcp
-.venv/bin/relayna-install-spooltail
+.venv/bin/relayna-install-spooltail --version 0.1.0
 export RELAYNA_TEST_REQUIRE_LIVE=1
 .venv/bin/python -m pytest -rs tests/bridge tests/test_portable.py tests/test_rabbit_portable_live.py
 UV_NO_SYNC=1 make format-check lint typecheck test
@@ -357,3 +364,19 @@ completes even when the original MCP call is still blocked.
 The combined wheel suite skipped one separate portable deferral case
 because Spooltail 0.0.8 lacks that capability. Step 5 needs a compatible
 client and broker. The read-only checks require no deployment migration.
+
+Step 5 added [JobBridge](../src/relayna/bridge/_jobs.py) and the
+[checkpoint store](../src/relayna/bridge/_checkpoints.py). The
+[report example](../examples/bridge_jobs.py) lost its worker after the
+server accepted the POST but before the response arrived. On both
+backends a replacement used the same request key and completed the
+original job. The transition tests also verified lookup recovery,
+poll limits, progress, expiry and replay after a saved terminal result.
+Two Redis clients raced a conditional update and only one succeeded.
+The backup test restored a private checkpoint into the disposable test
+store before another worker resumed the job.
+
+The [worker guide](../docs/bridge.md#resume-an-external-job) covers store
+retention and the upstream guarantees needed for safe recovery. Local
+cancellation does not guarantee remote cancellation. Only read-only jobs
+are enabled in this step.

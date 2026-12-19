@@ -19,7 +19,7 @@ uv run --extra dev pytest -q
 
 ## Verify portable services
 
-Use disposable RabbitMQ, standalone Redis and Spooltail with both gRPC and
+Use disposable RabbitMQ, standalone Redis and Spooltail 0.1.0 with both gRPC and
 WebSocket listeners. Set all four variables below to the corresponding
 private test endpoints. Use the same checkout as the service under test.
 Install the development and worker dependencies together before adding
@@ -32,7 +32,7 @@ export RELAYNA_TEST_SPOOLTAIL_TARGET="$SPOOLTAIL_TARGET"
 export RELAYNA_TEST_SPOOLTAIL_WS_URL="$SPOOLTAIL_WS_URL"
 export RELAYNA_TEST_REQUIRE_LIVE=1
 uv sync --locked --extra dev --extra spooltail --extra bridge-mcp
-.venv/bin/relayna-install-spooltail
+.venv/bin/relayna-install-spooltail --version 0.1.0
 .venv/bin/python -I -m pytest -q -rs tests/test_portable.py tests/test_rabbit_portable_live.py tests/bridge
 UV_NO_SYNC=1 make coverage
 .venv/bin/coverage report --include='src/relayna/bridge/*' --no-skip-covered --fail-under=95.01
@@ -50,7 +50,11 @@ Expect two upstream reads, one completed event and a replay that resumes
 after the first attempt's event ID. The suite also delays an old worker's
 commit until the replacement finishes. A stale worker must leave the
 replacement's result intact. Run both backends without Bridge skips before
-shipping. Discard the test stores after the suite.
+shipping. The [job tests](bridge.md#resume-an-external-job) also use
+`RELAYNA_TEST_REDIS_URL` on Spooltail. They restore a test checkpoint,
+race two updates and kill a worker after the upstream accepted its POST.
+The wheel job separately checks that the default 0.0.8 pair rejects job
+workers before dispatch. Discard the test stores after the suite.
 
 ## Verify both quickstarts
 

@@ -38,11 +38,10 @@ It validates the selected configuration before opening connections.
   isolated, trusted network. Use `spooltail_tls=True` and a `wss` URL for
   TLS-enabled listeners. The pinned 0.0.8 pair supports ordinary work,
   cancellation and feedback. Deferral requires a broker and client with
-  `DEFER` and `Lease.deferrals`. Build both from Spooltail 0.1.0.
-  The published 0.0.9 artifacts predate this feature. In a Spooltail
-  source checkout, run `uv build --wheel python` and install the resulting
-  wheel in the service environment instead of the pinned client. Back up
-  existing broker volumes offline before upgrading.
+  `DEFER` and `Lease.deferrals`. Use the Spooltail 0.1.0 broker and run
+  `relayna-install-spooltail --version 0.1.0` in the service environment.
+  Back up existing broker volumes offline before upgrading. Restore the
+  matching backup before going back to an older broker.
 
 ## Submit and process a standard task
 

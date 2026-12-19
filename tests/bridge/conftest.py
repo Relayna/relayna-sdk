@@ -64,15 +64,15 @@ async def reports():
 
 
 @pytest_asyncio.fixture
-async def serve_mcp():
-    """Serve MCP over TCP on a kernel-assigned loopback port."""
+async def serve_app():
+    """Serve an ASGI app over TCP on a kernel-assigned loopback port."""
     import socket
     from contextlib import asynccontextmanager
 
     import uvicorn
 
     @asynccontextmanager
-    async def serve(app):
+    async def serve(app, path=""):
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             server = uvicorn.Server(uvicorn.Config(app, log_config=None, access_log=False, ws="none"))
@@ -82,11 +82,16 @@ async def serve_mcp():
                     async with asyncio.timeout(5):
                         while not server.started:
                             await asyncio.sleep(0.01)
-                    yield f"http://127.0.0.1:{sock.getsockname()[1]}/mcp"
+                    yield f"http://127.0.0.1:{sock.getsockname()[1]}{path}"
                 finally:
                     server.should_exit = True
 
     return serve
+
+
+@pytest_asyncio.fixture
+async def serve_mcp(serve_app):
+    return lambda app: serve_app(app, "/mcp")
 
 
 @pytest_asyncio.fixture
