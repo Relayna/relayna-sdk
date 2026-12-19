@@ -3,14 +3,19 @@
 Use the **wheel** to add Relayna to an application. For the original
 [RabbitMQ](quickstart-rabbitmq.md) and [Spooltail](quickstart-spooltail.md)
 quickstarts, use the checkout named in the corresponding guide. For Bridge,
-start with SDK 1.19.0. Choose one installation path per environment.
+start with SDK 1.19.1. Choose one installation path per environment.
 
-## SDK 1.19.0 and Relayna Bridge
+## SDK 1.19.1 and Relayna Bridge
 
-[Run a Bridge example](bridge-quickstart.md) from the 1.19.0 checkout
+[Run a Bridge example](bridge-quickstart.md) from the 1.19.1 checkout
 or [choose an adapter](bridge.md) for your application. Existing 1.18.0
 services can upgrade without a data migration. Keep their existing
 workers and give each Bridge operation a dedicated service name.
+
+Upgrade workers that [require approval for external writes](bridge.md#authorize-an-external-write)
+to 1.19.1. This patch keeps the interaction revision on subsequent events,
+including after a worker restart. Existing checkpoints and replay cursors
+remain valid. The upgrade leaves previously recorded events unchanged.
 
 To try the new SDK before a release is published, run the following
 commands at the repository root in a clean Python 3.13+ environment.
@@ -19,11 +24,11 @@ for published packages and verify the selected version includes Bridge.
 
 ```bash
 uv build --wheel
-python -m pip install './dist/relayna-1.19.0-py3-none-any.whl[bridge-mcp,bridge-yaml]'
+python -m pip install './dist/relayna-1.19.1-py3-none-any.whl[bridge-mcp,bridge-yaml]'
 python -c 'import relayna; from relayna.bridge import HTTPBridge; print(relayna.__version__)'
 ```
 
-The version check should print `1.19.0`. Omit the extras for HTTP-only
+The version check should print `1.19.1`. Omit the extras for HTTP-only
 applications. For Spooltail add `spooltail` to the extras and install
 the matching native client. See the [setup matrix](bridge-quickstart.md#choose-a-backend)
 for broker versions and checkpoint requirements.
@@ -87,6 +92,7 @@ apply to source checkouts until a release includes them.
 
 | Starting point | What to check |
 | --- | --- |
+| SDK 1.19.1 | Preserves the interaction revision throughout [Bridge approval workflows](bridge.md#authorize-an-external-write). |
 | SDK 1.19.0 | Adds [Bridge](bridge.md). Use `bridge-mcp` for MCP, `bridge-yaml` for configuration imports and a matching 0.1.0 Spooltail pair for deferred work. |
 | SDK 1.18.0 | Introduces [portable services](portable-services.md) and shared HTTP routes on both backends. |
 | SDK 1.17.0 | Both examples run against the same package. `RetryPolicy` retains its existing imports. |

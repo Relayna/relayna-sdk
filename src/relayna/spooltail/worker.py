@@ -84,6 +84,7 @@ class SpooltailTaskContext:
         self._lease: Lease | None = None
         self._deferred: _Deferred | None = None
         self._interactive = False
+        self._interaction_revision: int | None = None
         self._partial_cursor = (0, -1)
         self._snapshots: dict[int, tuple[bytes, int | None, str | None, RevisionUsage | None]] = {}
         self._finalization_id: str | None = None
@@ -363,6 +364,8 @@ class SpooltailTaskContext:
             raise ValueError("Pass either a StatusEventEnvelope or status keyword fields")
         if event is None:
             assert status is not None
+            if self._interaction_revision is not None:
+                meta = {"interaction": {"revision": self._interaction_revision}} | (meta or {})
             event = _SpooltailStatusEvent(
                 task_id=self._task_id,
                 status=status,
@@ -467,6 +470,7 @@ class SpooltailTaskConsumer:
         self._cancel_check_seconds = cancel_check_seconds
         self._cancel_grace_seconds = cancel_grace_seconds
         self._feedback_topic = feedback_topic
+        self._recover_revision: Callable[[str], Awaitable[int]] | None = None
         self._process_profile = isinstance(selected_handler, SpooltailProcessProfile)
         self._stop = asyncio.Event()
 
@@ -575,6 +579,12 @@ class SpooltailTaskConsumer:
                 payload["meta"] = terminal.meta | {
                     "spooltail_retry": {"attempt": context.retry_attempt, "max_retries": context.max_retries}
                 }
+            if self._recover_revision is not None and "interaction" not in terminal.meta:
+                # Cancellation or retry exhaustion can settle a lease before the handler runs.
+                revision = context._interaction_revision
+                if revision is None:
+                    revision = await self._recover_revision(task.task_id)
+                payload["meta"]["interaction"] = {"revision": revision}
             completion_options = {}
             if status == "completed" and context._finalization_id is not None:
                 completion_options["finalization_id"] = context._finalization_id

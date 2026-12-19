@@ -9,7 +9,8 @@ optionally [serve a WebSocket](#subscribe-over-websocket).
 If the server returns a job ID before the report is ready, use
 [JobBridge](#resume-an-external-job) to poll it across worker restarts.
 
-Bridge requires [SDK 1.19.0](releases.md#sdk-1190-and-relayna-bridge).
+Bridge requires SDK 1.19.0 or later. Use [SDK 1.19.1](releases.md#sdk-1191-and-relayna-bridge)
+or later for approval workflows.
 [Run the examples](bridge-quickstart.md) on either backend or choose the
 integration that matches the operation. An ordinary request produces
 lifecycle updates and one final result. Streaming deltas require an
@@ -33,7 +34,7 @@ repeating the same call is safe, including after a worker crash.
 ## Run the report demo
 
 [Set up a disposable backend](bridge-quickstart.md#choose-a-backend)
-in the SDK 1.19.0 checkout. Follow the setup through the broker of your
+in the SDK 1.19.1 checkout. Follow the setup through the broker of your
 choice, then return here. Keep the exported variables in the shell
 where you will start the Bridge application.
 
@@ -522,6 +523,26 @@ approvals never authorize a second operation. The worker returns the
 lease between checks (`approval_check_ms=1000` by default).
 `deadline_seconds` defaults to 3,600 from the first checkpoint and includes
 approval time. The per-call timeout defaults to 60 seconds.
+
+From SDK 1.19.1, each status for an approval-enabled write carries
+`meta.interaction.revision`. The question starts at `0`. A valid approval
+or denial records a decision at `1`. A rejected reply leaves the revision
+unchanged. For example, after approval the `running` event includes
+
+```json
+{
+  "meta": {
+    "bridge": {"phase": "dispatching"},
+    "interaction": {"revision": 1}
+  }
+}
+```
+
+Revision `1` alone cannot tell you whether the reviewer approved the write.
+Check the terminal status. A denial ends with `failed` and
+`meta.bridge.code="approval_denied"`. Resume history or SSE with the last
+`event_id`. Multiple events can share one revision. When reading older
+1.19.0 history, keep the last known revision if a later event omits it.
 
 Use `POST /tasks/{task_id}/cancel`. A successful cancellation reserves
 the same checkpoint that dispatch needs, so a worker cannot start the

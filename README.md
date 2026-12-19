@@ -23,7 +23,7 @@ The SDK requires Python 3.13 or later. The Spooltail guide pairs the 0.0.8 clien
 single-node preview without replication or failover.
 [Compare capabilities](docs/spooltail.md#capability-differences).
 
-## Relayna Bridge in SDK 1.19.0
+## Relayna Bridge in SDK 1.19.1
 
 Give an existing HTTP API or MCP tool a task queue, replayable events
 and a result that an agent can retrieve later. Use an adapter for a

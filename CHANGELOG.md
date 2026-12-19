@@ -4,6 +4,16 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+## SDK 1.19.1 - 2026-12-20
+
+### Fixed
+
+- Approval-enabled `EffectBridge` workers now keep `meta.interaction.revision`
+  on dispatch, completion, failure and cancellation events. A restarted worker
+  recovers the decision from the existing checkpoint on both RabbitMQ with
+  Redis and Spooltail. Standard effects keep their existing event shape.
+  Upgrade workers in place. Previously stored events remain unchanged.
+
 ## SDK 1.19.0 - 2026-12-19
 
 ### Relayna Bridge
