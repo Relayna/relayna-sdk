@@ -4,6 +4,8 @@ An agent can submit a report request, disconnect and pick up the result
 later. The original server receives a GET, POST or [MCP tool call](#call-an-existing-mcp-tool). Relayna
 Bridge supplies task admission, a worker, status history and replayable
 server-sent events through [the portable API](portable-api.md).
+For incremental results, [consume SSE](#read-an-upstream-sse-feed) and
+optionally [serve a WebSocket](#subscribe-over-websocket).
 If the server returns a job ID before the report is ready, use
 [JobBridge](#resume-an-external-job) to poll it across worker restarts.
 
@@ -498,3 +500,282 @@ or `feedback_gap`, inspect storage, ownership and retained history before
 resuming. Back up service state and checkpoints together. Resume only
 after verifying their consistency with the upstream. A restored checkpoint
 cannot reopen a terminal task.
+
+## Read an upstream SSE feed
+
+Use `SSEBridge` when the original service already emits **text deltas**
+on a fixed GET endpoint. For a blocking API that only returns a final
+answer, keep using [HTTPBridge](#configure-your-own-operation). Both
+provide task admission, status history and the agent-facing SSE route.
+
+The following worker accepts one string and reads an upstream event
+stream. Supply the private Redis URL and a trusted endpoint in the
+worker environment. Keep the service and store configuration identical
+across replacements.
+
+```python
+import asyncio
+import os
+
+from redis.asyncio import Redis
+
+from relayna.bridge import RedisCheckpointStore, SSEBridge
+from relayna.consumer import RetryPolicy
+
+
+async def run_worker():
+    async with Redis.from_url(os.environ["BRIDGE_REDIS_URL"], socket_timeout=5) as db:
+        bridge = SSEBridge(
+            name="live-report",
+            descriptor={
+                "version": "1.0",
+                "title": "Live report",
+                "input_schema": {
+                    "type": "object",
+                    "properties": {"month": {"type": "string"}},
+                    "required": ["month"],
+                },
+                "actions": [],
+            },
+            deployment="reports",
+            operation_version="1",
+            checkpoints=RedisCheckpointStore(db),
+            side_effects="read_only",
+            url=os.environ["REPORT_FEED_URL"],
+            resume=True,
+            retry_policy=RetryPolicy(max_retries=2, delay_ms=500),
+            cancellation=True,
+        )
+        async with bridge.service, bridge:
+            await bridge.service.run_forever(bridge.handle)
+
+
+asyncio.run(run_worker())
+```
+
+The upstream receives `?month=2026-11`. It must return HTTP 200,
+`text/event-stream`, identity encoding and UTF-8 with LF or CRLF line
+endings. Each event ends with a blank line. This response completes
+with `November report`. The space after the first colon is SSE framing.
+The second space in `data:  report` belongs to the text.
+
+```text
+id: 1
+event: delta
+data: November
+
+id: 2
+event: delta
+data:  report
+
+event: done
+data:
+
+```
+
+Only send public text. Each nonempty delta becomes a `running` event with
+`meta.bridge.phase="streaming"`, `sequence` and `delta`. Assemble deltas by
+sequence per task and treat the final `completed` result as authoritative.
+An empty `done` event after at least one delta commits the accumulated text.
+Closing the connection alone never completes the task.
+
+Enable `resume=True` **only** if the feed guarantees a stable stream for
+the same arguments, numbers deltas consecutively from 1 and accepts
+`Last-Event-ID` as an exclusive cursor. After a disconnect, a replacement
+uses the saved sequence within the retry budget and original deadline.
+Missing, repeated or skipped IDs fail with `stream_gap`. By default
+`resume=False` and an early disconnect fails with `stream_interrupted`.
+The [checkpoint rules](#protect-and-restore-checkpoints) apply to both
+modes. A checkpoint holds partial output and the last delta length so a
+worker can repair an interrupted progress update.
+
+The default deadline is 60 seconds across attempts. `max_events` limits
+deltas to 128 by default and at most 1,024. `max_response_bytes` limits
+both the raw bytes per connection (including framing and comments) and
+the combined UTF-8 result to 65,536 bytes by default and at most 131,072.
+
+## Subscribe over WebSocket
+
+Mount `status_websocket_router(service, authorize=...)` separately from
+`service.router()`. Connect to `/ws/{task_id}` with an optional `after`
+query value containing the last **Relayna** event ID. Use WSS in
+production. Authenticate the handshake and check the browser Origin,
+service, tenant and task in the async authorization callback. Only a
+literal `True` permits subscription. A rejected handshake reads no events.
+Keep credentials out of URLs. Recheck access on each reconnect.
+
+The server sends JSON frames with `event` and `data` in the same order as
+SSE. Expect `ready`, then `status` frames with the original event IDs.
+A `gap` gives the earliest retained ID. Fetch authorized history and
+reconnect from a valid cursor. A terminal status ends the stream.
+The route accepts no client messages after the handshake. It keeps one
+broker read in flight, waits at most five seconds per send by default,
+and disconnects slow clients with code 1013. Reconnect with the last
+processed ID after a disconnect or service error.
+
+For a FastAPI application that already authenticates WebSocket
+connections, the route can use the authenticated principal from that
+middleware. Supply the application's trusted origin and task policy.
+
+```python
+from relayna.bridge import status_websocket_router
+
+
+async def authorize_socket(socket, task_id):
+    if socket.headers.get("origin") != trusted_origin:
+        return False
+    return await can_read_task(socket.user, bridge.service.name, task_id)
+
+
+app.include_router(status_websocket_router(bridge.service, authorize=authorize_socket))
+```
+
+The API owns the same open service used by the portable router.
+A client can switch between SSE and WebSocket using the same event ID.
+Upstream delta IDs stay on the worker side. Use `data.event_id` from
+a status frame as the client cursor.
+
+## Import an allowlisted HTTP read
+
+Install the source preview with `uv sync --extra bridge-yaml`. Pin one
+approved operation in application code. Read the file locally. The
+loader does no remote resolution and takes credentials only through
+the worker's existing `headers` callback.
+
+```python
+from pathlib import Path
+
+from relayna.bridge.config import http_from_yaml
+
+bridge = http_from_yaml(
+    Path("report.yaml").read_text(encoding="utf-8"),
+    operation_id="report",
+    method="POST",
+    url="https://reports.example/monthly",
+    side_effects="read_only",
+)
+```
+
+The following `report.yaml` creates an HTTPBridge for a read-only JSON
+POST returning plain text. The operator-selected ID becomes both the
+service name and title. The manifest cannot change the method or URL.
+
+```yaml
+operationId: report
+method: POST
+url: https://reports.example/monthly
+inputSchema:
+  type: object
+  properties:
+    month: {type: string, maxLength: 7}
+  required: [month]
+  additionalProperties: false
+```
+
+You can also supply one OpenAPI 3.1 operation in YAML or JSON. Export a
+single fixed path from the upstream document. For GET, replace the POST
+body with a `parameters` list of query entries, each with `name`,
+`in: query`, an explicit boolean `required` and a scalar `schema`.
+
+```yaml
+openapi: 3.1.1
+info: {title: Reports, version: "1"}
+servers:
+  - url: https://reports.example
+paths:
+  /monthly:
+    post:
+      operationId: report
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                month: {type: string, maxLength: 7}
+              required: [month]
+              additionalProperties: false
+      responses:
+        "200":
+          description: Report text
+          content:
+            text/plain:
+              schema: {type: string}
+```
+
+This narrow importer accepts strings, integers and booleans with
+applicable length and range bounds. It rejects unknown fields, header
+parameters, credential fields, inline defaults, references, duplicate
+keys, YAML tags and aliases. Limit the file to 128 KiB and 16 collection
+levels. Use a fixed HTTPS URL without credentials, query or fragment.
+Only import trusted definitions and review the selected input fields
+and upstream read-only guarantee before deployment.
+
+## Serve a Bridge tool through MCP Tasks
+
+This optional server lets an agent call one standard, cancellable,
+read-only text service. Install the `bridge-mcp` extra. The
+[2026-07-28 Tasks extension](https://tasks.extensions.modelcontextprotocol.io/specification/2026-07-28/tasks)
+uses a different interface from the [outbound MCP client](#call-an-existing-mcp-tool).
+The worker can use any compatible Bridge read adapter.
+
+```python
+from relayna.bridge import RedisCheckpointStore
+from relayna.bridge.tasks import task_server
+
+
+async def principal(ctx):
+    # Resolve and authorize the caller in trusted application code.
+    return await authenticated_user_id(ctx.request, bridge.service.name)
+
+
+server = task_server(
+    bridge.service,
+    deployment="reports",
+    owners=RedisCheckpointStore(db),
+    principal=principal,
+    ttl_ms=3_600_000,
+)
+app = server.streamable_http_app(json_response=True)
+```
+
+Serve this ASGI app behind authentication. Keep the Redis client and
+service open for the entire application lifespan. The transport exposes
+`/mcp`. Protect discovery at the HTTP boundary too. Return a stable,
+tenant-scoped user ID from `principal` after verifying access, or
+`None` to deny. Protect any separate portable routes independently.
+
+1. Check `server/discover` for `io.modelcontextprotocol/tasks`. Declare
+   this extension in the client's capabilities on **each** request.
+   Use the 2026-07-28 protocol. A tool call without support receives
+   `-32021` before submission.
+2. Use `tools/list` and `tools/call` with the advertised name and input.
+   Bridge saves ownership, admits the task and verifies lookup before
+   returning `resultType: task`. Save the returned `taskId`.
+3. Poll `tasks/get` at the suggested interval. A completed tool result
+   carries text. Check `result.isError` for a failed operation. Use
+   `tasks/cancel` for cooperative cancellation and poll for the actual
+   outcome. The response acknowledges the request.
+4. Lookup and cancellation require the same identity. An expired,
+   unknown or foreign task returns the same error. Keep task records and
+   private owner mappings for at least the advertised lifetime. Expiry
+   limits MCP access. Arrange cleanup separately after the recovery window.
+
+This server supports polling only. Use the portable interaction API for
+approval workflows.
+
+## Verify Gateway and Studio compatibility
+
+Register the portable service URL and protect its routes with the
+application's service and task policy. Gateway and Studio can continue
+to use `/relayna/capabilities`, `/status/{task_id}` and
+`/history/{task_id}?after=...`. For SSE replay forward the
+`Last-Event-ID` header to `/events/{task_id}`. Keep the optional MCP and
+WebSocket endpoints behind their own authenticated routes.
+
+The SDK's `tests/bridge/test_consumers.py` exercises these request and
+response shapes against live workers on both backends. It uses the
+Gateway portable-service and Studio federation fixtures at the service
+boundary. Test proxy credentials and network routing separately in
+your deployment.

@@ -120,6 +120,8 @@ uses different queues. To verify these components together, run the
 | Route tasks or combine results | [Topologies](docs/getting-started.md#choose-a-topology) · [Batches](docs/getting-started.md#batch-publishing) · [Workflows](docs/workflow-topology-plan.md) |
 | Wrap a read-only operation | [HTTP and SSE reconnect demo](docs/bridge.md) · [MCP tools](docs/bridge.md#call-an-existing-mcp-tool) · [Resumable jobs](docs/bridge.md#resume-an-external-job) (source preview) |
 | Authorize an external write | [Approval and recovery guide](docs/bridge.md#authorize-an-external-write) · [Shipment example](examples/bridge_effects.py) (source preview) |
+| Stream through Bridge | [Read upstream SSE](docs/bridge.md#read-an-upstream-sse-feed) · [Subscribe over WebSocket](docs/bridge.md#subscribe-over-websocket) (source preview) |
+| Configure agent tools | [YAML and OpenAPI](docs/bridge.md#import-an-allowlisted-http-read) · [MCP Tasks](docs/bridge.md#serve-a-bridge-tool-through-mcp-tasks) (source preview) |
 | Build a Spooltail service | [Submit over HTTP](docs/spooltail.md#submit-tasks-over-http) · [Wait for work](docs/spooltail.md#wait-for-work-in-a-resident-worker) · [Send feedback](docs/spooltail.md#send-live-feedback) |
 | Investigate a failure | [Retry and dead-letter headers](docs/getting-started.md#retry-and-dlq-headers) · [Failed tasks](docs/getting-started.md#failed-task-snapshots) · [Runtime controls](docs/runtime-controls.md) |
 | Operate a service | [Redis topologies](docs/redis-topologies.md) · [Observability](docs/observability.md) · [Execution graphs](docs/execution-graphs.md) · [Studio telemetry](docs/studio-telemetry.md) |

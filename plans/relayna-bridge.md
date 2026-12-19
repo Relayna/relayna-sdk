@@ -10,8 +10,8 @@ upstreams. Run both demos on Spooltail and RabbitMQ with Redis.
 Maintain this plan under [PLANS.md](../PLANS.md). Both adapters are a
 [source preview](../docs/bridge.md). The first release covers explicitly read-only HTTP
 operations and MCP tools. The preview also supports resumable read-only
-jobs and explicitly authorized writes. Additional transports have separate
-acceptance tests.
+jobs and explicitly authorized writes. Optional streaming, configuration
+and agent integrations have separate acceptance tests.
 
 ## Progress
 
@@ -29,7 +29,8 @@ acceptance tests.
   replacement after upstream acceptance in step 5.
 - [x] 2026-12-19 — Required explicit authorization for external writes,
   tested approvals and recovered interrupted dispatches in step 6.
-- [ ] Evaluate and test the optional extensions in step 7 independently.
+- [x] 2026-12-19 — Tested upstream SSE, an opt-in status WebSocket,
+  YAML and OpenAPI imports, MCP Tasks and portable consumers in step 7.
 
 ## Surprises & Discoveries
 
@@ -55,6 +56,11 @@ acceptance tests.
 - The two brokers handle cancellation differently after sealing feedback.
   Sealing protects the approval decision. It cannot by itself guarantee
   that a cancellation acknowledged by the API wins against dispatch.
+- A worker can disappear after persisting a stream delta but before
+  publishing it. Store the last delta length and check the most recent
+  public sequence before sending the upstream cursor.
+- Gateway and Studio already consume the portable service contract.
+  Studio's current discovery parser accepted both backend profiles.
 
 ## Decision Log
 
@@ -86,6 +92,13 @@ acceptance tests.
   version. Give the authenticated cancellation route and worker competing
   conditional updates to the same checkpoint. Default to no repeated
   writes. Reuse the saved key only with explicit upstream deduplication.
+- Choose GET with SSE for the upstream streaming option. Resume only
+  with explicit opt-in, a saved cursor and consecutive numbered deltas.
+  Reserve the separate WebSocket route for authorized status replay.
+- Pin one HTTPS operation in code for each import. Keep the YAML loader
+  and agent-facing MCP server behind optional imports. Target the
+  2026-07-28 Tasks extension for standard read-only text tools with
+  cancellation and a durable ownership check on every lookup.
 
 ## Caller experience
 
@@ -403,3 +416,19 @@ deduplicates by key accepted a retry with that same key. Both backends
 honored a denial arriving during authorization and a cancellation
 winning the checkpoint immediately after feedback closed. The public
 task and status envelopes and the existing v1 job records are unchanged.
+
+Step 7 verified [stream recovery](../tests/bridge/test_stream.py) on
+both backends. Workers stopped before and after progress publication and
+after saving completion. Replacements resumed from the last saved delta
+or returned the saved answer without contacting the feed.
+[WebSocket tests](../tests/bridge/test_websocket.py) also cover cursor
+gaps, slow connections, disconnect cleanup and task isolation.
+
+[Import tests](../tests/bridge/test_config.py) compared discovery against
+handwritten HTTP adapters. [MCP Tasks tests](../tests/bridge/test_tasks.py)
+negotiated over HTTP, rejected clients without the extension before
+admission and exercised lookup and cancellation by owner.
+[Consumer fixtures](../tests/bridge/test_consumers.py) cover the Gateway
+and Studio requests at the service boundary. No broker, Gateway, Studio
+or protocol changes are required by these fixtures. Validate deployment
+authentication and proxy routing separately.

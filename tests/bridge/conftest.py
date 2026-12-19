@@ -74,10 +74,10 @@ async def serve_app():
     import uvicorn
 
     @asynccontextmanager
-    async def serve(app, path=""):
+    async def serve(app, path="", *, ws="none"):
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
-            server = uvicorn.Server(uvicorn.Config(app, log_config=None, access_log=False, ws="none"))
+            server = uvicorn.Server(uvicorn.Config(app, log_config=None, access_log=False, ws=ws))
             async with asyncio.TaskGroup() as group:
                 group.create_task(server.serve(sockets=[sock]))
                 try:

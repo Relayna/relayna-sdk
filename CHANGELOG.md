@@ -24,6 +24,12 @@ All notable changes to this project will be documented in this file.
   reviewer approval and cancellation share a durable checkpoint with
   dispatch. Ambiguous writes stop for reconciliation unless the upstream
   guarantees safe retries with the same key.
+- Stream read-only GET feeds through `SSEBridge` and opt into cursor
+  recovery. Add an authenticated per-task WebSocket with
+  `status_websocket_router`. Existing SSE and status routes are unchanged.
+- Load an approved HTTP operation from YAML or OpenAPI 3.1 with the
+  optional `bridge-yaml` extra. Serve a cancellable read-only tool over
+  MCP Tasks 2026-07-28 with `bridge-mcp`.
 
 ## SDK 1.18.0 - 2026-12-17
 

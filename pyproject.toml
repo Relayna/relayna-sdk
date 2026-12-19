@@ -50,11 +50,13 @@ Repository = "https://github.com/Relayna/relayna-sdk"
 
 [project.optional-dependencies]
 bridge-mcp = ["mcp>=2.4,<3", "httpx2>=2.10,<3"]
+bridge-yaml = ["pyyaml>=6.0.3,<7"]
 spooltail = ["websockets>=15"]
 benchmark = [
     "opentelemetry-sdk==1.45.2",
 ]
 dev = [
+    "pyyaml>=6.0.3,<7",
     "mcp>=2.4,<3",
     "click>=8.3.3",
     "coverage[toml]>=7.10.0",
