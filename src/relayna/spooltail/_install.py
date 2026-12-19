@@ -8,13 +8,17 @@ from sys import executable
 from tempfile import TemporaryDirectory
 
 _REPOSITORY = "Relayna/relayna-spooltail"
-_SDK_VERSION = "0.0.8"
-_WHEEL = f"relayna_spooltail-{_SDK_VERSION}-py3-none-any.whl"
-_WHEEL_SHA256 = "6cf781c04615d52bf583a9d2beb4f4f1ee4d6019a2a4b7faecc676ffffadf9ab"
+_WHEELS = {
+    "0.0.8": "6cf781c04615d52bf583a9d2beb4f4f1ee4d6019a2a4b7faecc676ffffadf9ab",
+    "0.1.0": "605fd138fb455254ba5d86f721cf7c86342c4ab85673087c4a806e9c46b7f0fa",
+}
 
 
 def main() -> None:
-    ArgumentParser(description="Install the official Spooltail SDK into this Relayna environment.").parse_args()
+    parser = ArgumentParser(description="Install the official Spooltail SDK into this Relayna environment.")
+    parser.add_argument("--version", choices=_WHEELS, default="0.0.8", help="Match the broker version (default 0.0.8)")
+    version = parser.parse_args().version
+    filename = f"relayna_spooltail-{version}-py3-none-any.whl"
     try:
         with TemporaryDirectory(prefix="relayna-spooltail-") as directory:
             run(
@@ -22,20 +26,20 @@ def main() -> None:
                     "gh",
                     "release",
                     "download",
-                    f"v{_SDK_VERSION}",
+                    f"v{version}",
                     "--repo",
                     _REPOSITORY,
                     "--pattern",
-                    _WHEEL,
+                    filename,
                     "--dir",
                     directory,
                 ],
                 check=True,
             )
-            wheel = Path(directory) / _WHEEL
+            wheel = Path(directory) / filename
             with wheel.open("rb") as contents:
-                if file_digest(contents, "sha256").hexdigest() != _WHEEL_SHA256:
-                    raise SystemExit(f"SHA-256 mismatch for {_WHEEL}")
+                if file_digest(contents, "sha256").hexdigest() != _WHEELS[version]:
+                    raise SystemExit(f"SHA-256 mismatch for {filename}")
 
             run(
                 [

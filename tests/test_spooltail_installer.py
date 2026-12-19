@@ -9,11 +9,14 @@ import pytest
 from relayna.spooltail import _install
 
 
+@pytest.mark.parametrize("version", ["0.0.8", "0.1.0"])
 @pytest.mark.parametrize("expected_wheel", [True, False])
-def test_installer_checks_the_release_wheel_before_installing(monkeypatch, expected_wheel) -> None:
+def test_installer_checks_the_release_wheel_before_installing(monkeypatch, expected_wheel, version) -> None:
     content = b"release wheel" if expected_wheel else b"unexpected wheel"
-    monkeypatch.setattr(sys, "argv", ["relayna-install-spooltail"])
-    monkeypatch.setattr(_install, "_WHEEL_SHA256", sha256(b"release wheel").hexdigest())
+    args = [] if version == "0.0.8" else ["--version", version]
+    monkeypatch.setattr(sys, "argv", ["relayna-install-spooltail", *args])
+    filename = f"relayna_spooltail-{version}-py3-none-any.whl"
+    monkeypatch.setitem(_install._WHEELS, version, sha256(b"release wheel").hexdigest())
 
     def run_command(command, *, check):
         assert check
@@ -22,14 +25,14 @@ def test_installer_checks_the_release_wheel_before_installing(monkeypatch, expec
                 "gh",
                 "release",
                 "download",
-                "v0.0.8",
+                f"v{version}",
                 "--repo",
                 "Relayna/relayna-spooltail",
                 "--pattern",
-                "relayna_spooltail-0.0.8-py3-none-any.whl",
+                filename,
                 "--dir",
             ]
-            (Path(command[-1]) / _install._WHEEL).write_bytes(content)
+            (Path(command[-1]) / filename).write_bytes(content)
         else:
             assert command[:5] == ["uv", "pip", "install", "--python", sys.executable]
             assert Path(command[-1]).read_bytes() == content

@@ -21,7 +21,7 @@ class BridgeFailure(Exception):
         self.retryable = retryable
 
 
-class ReadBridge(ABC):
+class ReadService:
     def __init__(
         self,
         *,
@@ -62,22 +62,27 @@ class ReadBridge(ABC):
             spooltail_tls=spooltail_tls,
         )
 
+    def _arguments(self, task: TaskEnvelope) -> dict[str, Any]:
+        descriptor = self.service.descriptor
+        if task.service is not None and task.service != self.service.name:
+            raise ValueError
+        descriptor.validate_submission(task.task_id, task.payload)
+        # The envelope may also have parent lineage. Only map declared inputs.
+        return {k: v for k, v in task.payload.items() if k in descriptor.input_schema.properties}
+
+
+class ReadBridge(ReadService, ABC):
     @abstractmethod
     async def _call(self, arguments: dict[str, Any]) -> str: ...
 
     async def handle(self, task: TaskEnvelope, context: ServiceContext) -> None:
         """Run as a RelaynaService handler. The worker owns retry and settlement."""
-        descriptor = self.service.descriptor
         try:
-            if task.service is not None and task.service != self.service.name:
-                raise ValueError
-            descriptor.validate_submission(task.task_id, task.payload)
+            arguments = self._arguments(task)
         except ValueError:
             await context.publish_status(status="failed", meta={"bridge": {"code": "invalid_input"}})
             return
 
-        # The envelope may also have parent lineage. Only map declared inputs.
-        arguments = {k: v for k, v in task.payload.items() if k in descriptor.input_schema.properties}
         await context.publish_status(status="running", meta={"bridge": {"phase": "requesting"}})
         try:
             async with asyncio.timeout(self._timeout):

@@ -15,6 +15,11 @@ All notable changes to this project will be documented in this file.
 - Verify Bridge recovery from a worker crash, stale completions and
   cancellation on both backends in CI, including the installed SDK wheel.
   An MCP call that times out now gives session cleanup its own timeout.
+- Resume read-only upstream jobs with `relayna.bridge.JobBridge` and
+  `RedisCheckpointStore`. Workers release their lease between polls and
+  reuse a saved result after interruption. For deferred work on Spooltail,
+  pair broker 0.1.0 with `relayna-install-spooltail --version 0.1.0`.
+  The installer still defaults to 0.0.8.
 
 ## SDK 1.18.0 - 2026-12-17
 

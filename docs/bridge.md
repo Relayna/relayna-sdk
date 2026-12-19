@@ -1,9 +1,11 @@
-# Wrap a read-only HTTP endpoint or MCP tool
+# Wrap a read-only HTTP endpoint, MCP tool or job
 
 An agent can submit a report request, disconnect and pick up the result
 later. The original server receives a GET, POST or [MCP tool call](#call-an-existing-mcp-tool). Relayna
 Bridge supplies task admission, a worker, status history and replayable
 server-sent events through [the portable API](portable-api.md).
+If the server returns a job ID before the report is ready, use
+[JobBridge](#resume-an-external-job) to poll it across worker restarts.
 
 Use this checkout for the preview. The published 1.18.0 wheel predates
 `relayna.bridge`. Only wrap operations that are safe to repeat. Even a
@@ -272,3 +274,109 @@ out of public status and history.
 | `unsupported_result` | The tool declares an output schema or returns something other than one text block |
 | `tool_error` | The tool returned an MCP error result |
 | `protocol_error` | The session failed negotiation or returned a protocol error |
+
+## Resume an external job
+
+Use `JobBridge` for a **read-only** report that has a submit endpoint
+and a separate status endpoint. The agent uses the usual task ID, status,
+history and SSE routes. Only the worker needs the upstream credentials,
+job handle and checkpoint store.
+
+### Run the job demo
+
+Configure a [portable backend](portable-services.md#configure-one-backend)
+in the worker shell and run `make sync` from this checkout. The demo uses
+a disposable standalone Redis instance for checkpoints on either backend.
+Set `BRIDGE_REDIS_URL` to its private URL. When testing on RabbitMQ you
+can use the same instance as `RELAYNA_REDIS_URL`.
+
+For Spooltail use broker image `ghcr.io/relayna/relayna-spooltail:0.1.0`
+with a fresh disposable volume and run
+`.venv/bin/relayna-install-spooltail --version 0.1.0` after syncing.
+The default 0.0.8 client cannot defer and the worker rejects it on entry.
+A Spooltail worker checkpoints the task and defers it for one millisecond
+before the first submission. This checks the broker can count deferrals
+even when a newer client connects to an older server.
+
+Start the loopback report server in a separate terminal.
+
+```bash
+.venv/bin/uvicorn --app-dir examples bridge_jobs:reports --host 127.0.0.1 --port 8093 --no-access-log
+```
+
+In the configured worker shell run the following commands.
+
+```bash
+export REPORT_TASK_ID="report-$(.venv/bin/python -c 'import uuid; print(uuid.uuid4().hex)')"
+.venv/bin/python -I examples/bridge_jobs.py
+```
+
+Expect the task ID followed by `Report for 2026-11`. Rerun the Python
+command with the same ID to retrieve the same result. The demo keeps
+its upstream jobs in memory. Leave that server running while restarting
+the worker. A production upstream must retain the mapping durably.
+
+### Bind a submit and a poll callback
+
+[The example](https://github.com/Relayna/relayna-sdk/blob/main/examples/bridge_jobs.py)
+passes worker-owned async callbacks to `JobBridge`. Configure a fixed
+deployment name and operation version, plus the service name, descriptor
+and `side_effects="read_only"`. Keep addresses, credentials and idempotency
+headers under operator control. Give the callbacks bounded connections
+and responses and disable automatic resends. Keep job IDs out of logs.
+
+- `submit(arguments, request_key)` receives only declared arguments and a
+  stable request key. Return a private, printable string handle of up to
+  1,024 characters. Set `idempotent_submit=True` only when sending the same
+  key again returns the same job for the entire recovery window.
+- Alternatively supply `reconcile(request_key)`. If a worker left behind
+  a submission intent, the next worker calls this lookup. Return the
+  accepted job's handle or `None` if the outcome is unknown. The lookup
+  takes precedence on recovery if both mechanisms are configured.
+  Bridge will never guess that a missing response means a job is safe to
+  create again.
+- `poll(handle)` returns `JobPending()`, `JobPending(progress=42)` for an
+  observed integer percentage, or nonempty public text. Text is limited
+  to 65,536 UTF-8 bytes by default, configurable up to 131,072 bytes.
+  The worker saves the result before asking the broker to commit it.
+  A replacement can finish that commit even after the deadline.
+
+Each delivery performs at most one upstream call. While waiting, the
+worker saves the next due time and returns the lease via `context.defer`.
+The default interval is five seconds. A poll counts toward `max_polls`
+(default 120) before I/O, even if the worker crashes. The absolute
+`timeout_seconds` budget (default 900) includes subsequent delays and
+retries. Keep worker clocks synchronized. A callback exception uses the
+service retry budget, zero by default. A voluntary deferral costs no retry.
+Cancellation stops local work and future polling once observed. It cannot
+confirm that the remote job stopped.
+
+### Protect and restore checkpoints
+
+Pass `RedisCheckpointStore(redis_client)` a shared `redis.asyncio.Redis`
+client and close it in the application lifespan. Use a private, durable
+store with AOF persistence, no eviction, bounded socket timeouts and
+access restricted to workers and recovery operators. Records under
+`relayna:bridge:<deployment>:<service>:<task_id>` contain the private job
+handle and final text. They have no automatic expiry. A custom
+`CheckpointStore` must provide consistent reads and durable atomic
+compare-and-set on exact strings. An expected value of `None` means
+create only if absent.
+
+Keep data through the longest retry, replay and reconciliation window.
+Use a fresh service name for an incompatible operation. Drain old workers
+or keep a compatible pool until existing jobs finish. Never reuse a task ID
+for different input. Back up the checkpoint namespace together with the
+matching service state. Test restores in an isolated environment.
+
+| Failure code in `meta.bridge.code` | Recovery |
+| --- | --- |
+| `outcome_unknown` | Check the upstream by the saved request key. Confirm the outcome before authorizing a new task. |
+| `checkpoint_missing`, `checkpoint_mismatch` | Pause the service. Verify the deployment, version and input. Restore consistent records and reconcile with the upstream before resuming. |
+| `checkpoint_unavailable`, `checkpoint_conflict` | Check storage and worker ownership. A stale update cannot replace a newer record. |
+| `poll_limit`, `timeout` | Inspect the upstream job and its deadline. The worker stops polling. |
+| `upstream_unavailable`, `invalid_response`, `response_too_large` | Check the poll callback, response mapping, configured limits and retry budget. |
+
+A terminal failure remains in Relayna history. Restoring a checkpoint
+alone does not reopen a completed or failed task. Never clear a checkpoint
+to force submission of an uncertain job.
