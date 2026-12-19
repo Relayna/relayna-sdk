@@ -10,7 +10,8 @@ upstreams. Run both demos on Spooltail and RabbitMQ with Redis.
 Maintain this plan under [PLANS.md](../PLANS.md). Both adapters are a
 [source preview](../docs/bridge.md). The first release covers explicitly read-only HTTP
 operations and MCP tools. The preview also supports resumable read-only
-jobs. Writes and additional transports have separate acceptance tests.
+jobs and explicitly authorized writes. Additional transports have separate
+acceptance tests.
 
 ## Progress
 
@@ -26,7 +27,8 @@ jobs. Writes and additional transports have separate acceptance tests.
   required the same live Bridge tests in CI.
 - [x] 2026-12-19 — Implemented durable job recovery and verified worker
   replacement after upstream acceptance in step 5.
-- [ ] Next, require authorization and support approval-gated writes in step 6.
+- [x] 2026-12-19 — Required explicit authorization for external writes,
+  tested approvals and recovered interrupted dispatches in step 6.
 - [ ] Evaluate and test the optional extensions in step 7 independently.
 
 ## Surprises & Discoveries
@@ -50,6 +52,9 @@ jobs. Writes and additional transports have separate acceptance tests.
   work but lacks deferred settlement. Spooltail 0.1.0 already supplies both
   `DEFER` and `Lease.deferrals`. Ping does not report broker capabilities.
   A newer client can connect to an older broker that rejects deferral.
+- The two brokers handle cancellation differently after sealing feedback.
+  Sealing protects the approval decision. It cannot by itself guarantee
+  that a cancellation acknowledged by the API wins against dispatch.
 
 ## Decision Log
 
@@ -75,6 +80,12 @@ jobs. Writes and additional transports have separate acceptance tests.
   callback. Store intent before dispatch. On Spooltail, first save a ready
   record and require a counted deferral before calling the upstream.
   Leave the default client unchanged for existing deployments.
+- Keep write access in a separate `EffectBridge`. Only a worker policy
+  returning `True` can authorize a dispatch. When review is required,
+  bind each decision to the current question, exact input and operation
+  version. Give the authenticated cancellation route and worker competing
+  conditional updates to the same checkpoint. Default to no repeated
+  writes. Reuse the saved key only with explicit upstream deduplication.
 
 ## Caller experience
 
@@ -380,3 +391,15 @@ The [worker guide](../docs/bridge.md#resume-an-external-job) covers store
 retention and the upstream guarantees needed for safe recovery. Local
 cancellation does not guarantee remote cancellation. Only read-only jobs
 are enabled in this step.
+
+Step 6 added [EffectBridge](../src/relayna/bridge/_effects.py), a
+[shipment example](../examples/bridge_effects.py) and an
+[operator guide](../docs/bridge.md#reconcile-uncertain-writes).
+[Tests](../tests/bridge/test_effects.py) interrupted the worker after
+decision persistence, after remote acceptance and after result storage
+on RabbitMQ with Redis and Spooltail. A missing response stopped a
+non-idempotent operation with `outcome_unknown`. An upstream that
+deduplicates by key accepted a retry with that same key. Both backends
+honored a denial arriving during authorization and a cancellation
+winning the checkpoint immediately after feedback closed. The public
+task and status envelopes and the existing v1 job records are unchanged.

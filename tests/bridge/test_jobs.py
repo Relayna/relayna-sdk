@@ -2,7 +2,6 @@
 
 import asyncio
 import json
-import os
 from dataclasses import dataclass, field
 from unittest.mock import AsyncMock
 from uuid import uuid4
@@ -65,16 +64,6 @@ def report(name, remote, store, **changes):
 async def process(bridge):
     while not await bridge.service.run_once(bridge.handle):
         await asyncio.sleep(0.01)
-
-
-@pytest.fixture
-def checkpoint_url():
-    url = os.getenv("RELAYNA_TEST_REDIS_URL")
-    if not url:
-        if os.getenv("RELAYNA_TEST_REQUIRE_LIVE") == "1":
-            pytest.fail("Missing disposable checkpoint store")
-        pytest.skip("Set RELAYNA_TEST_REDIS_URL for checkpoint recovery")
-    return url
 
 
 @pytest.mark.asyncio

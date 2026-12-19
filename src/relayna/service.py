@@ -211,6 +211,9 @@ class RelaynaService:
             self._client(), f"{self.name}.tasks", event, timestamp_supplied="created_at" in task.model_fields_set
         )
 
+    async def _cancel(self, task_id: str) -> None:
+        await self._client().publish(f"{self.name}.cancel", {"task_id": task_id, "event_id": "cancel"})
+
     def _consumer(self, handler: Handler) -> _PortableConsumer:
         if self._worker is not None:
             raise RuntimeError("Worker already running")
