@@ -1,7 +1,7 @@
-# Wrap a read-only HTTP endpoint
+# Wrap a read-only HTTP endpoint or MCP tool
 
 An agent can submit a report request, disconnect and pick up the result
-later. The original server receives an ordinary GET or POST. Relayna
+later. The original server receives a GET, POST or [MCP tool call](#call-an-existing-mcp-tool). Relayna
 Bridge supplies task admission, a worker, status history and replayable
 server-sent events through [the portable API](portable-api.md).
 
@@ -24,7 +24,6 @@ From the repository root, run the setup once. For Spooltail, also run
 
 ```bash
 make sync
-uv pip install uvicorn
 ```
 
 Start the demo upstream in a separate terminal. It waits ten seconds and
@@ -160,3 +159,113 @@ commits a Bridge failure, read `meta.bridge.code` on the failed event.
 HTTP admission errors follow the [portable API](portable-api.md). On
 uncertain admission retry the same ID and input. Do not submit another
 task just to reconnect.
+
+## Call an existing MCP tool
+
+`MCPBridge` connects **from the worker to an MCP server** over Streamable
+HTTP. Agents continue to use Relayna task IDs, status, history and SSE.
+The server needs no task extension or queue. The SDK's separate
+`relayna.mcp` dispatcher still invokes local callables.
+
+### Run the MCP demo
+
+Use the same disposable backend and environment as the HTTP demo. The
+development environment from `make sync` includes the MCP client for
+tests. For an application built from this checkout, install the
+`bridge-mcp` extra on workers. API-only processes can import and
+configure `MCPBridge` without it. For Spooltail also install the
+`spooltail` extra and matching native client.
+
+Start the example MCP server in a separate terminal.
+
+```bash
+.venv/bin/uvicorn --app-dir examples bridge_mcp:create_server --factory --host 127.0.0.1 --port 8092
+```
+
+In your configured shell, run the producer and worker with a fresh
+service name so they have a dedicated queue.
+
+```bash
+BRIDGE_NAME="demo-mcp-$(date +%s)" .venv/bin/python examples/bridge_mcp.py
+```
+
+Expect a new task ID followed by `Report for 2026-11`. Stop the server
+with Ctrl+C and clean up the test brokers. The
+[example](https://github.com/Relayna/relayna-sdk/blob/main/examples/bridge_mcp.py)
+wraps only the `monthly` tool. To connect to another server, set the
+endpoint and tool in trusted application configuration and match its
+input schema. For example, this worker calls `stock` with one string
+argument.
+
+```python
+import os
+
+from relayna.bridge import MCPBridge
+
+bridge = MCPBridge(
+    name="inventory-mcp",
+    descriptor={
+        "version": "1.0",
+        "title": "Stock lookup",
+        "input_schema": {
+            "type": "object",
+            "properties": {"sku": {"type": "string"}},
+            "required": ["sku"],
+        },
+        "actions": [],
+    },
+    server="https://inventory.internal/mcp",
+    tool="stock",
+    headers=lambda: {"Authorization": "Bearer " + os.environ["INVENTORY_TOKEN"]},
+    side_effects="read_only",
+)
+
+
+async def worker():
+    async with bridge.service, bridge:
+        await bridge.service.run_forever(bridge.handle)
+```
+
+Mount `bridge.service.router()` with the same authorization policy as
+the HTTP example. The endpoint and credential rules above also apply to
+MCP. Treat client library logs as private. The MCP and HTTP libraries
+can log connection details, session IDs and protocol messages.
+
+### Check tool compatibility
+
+The worker opens a new [MCP client](https://py.sdk.modelcontextprotocol.io/client/)
+for every delivery. It negotiates the protocol, including the older
+`initialize` handshake, and checks at most 16 pages of tools. Other tools
+are never advertised through Relayna. The worker sends only declared
+arguments. It closes the session before publishing a result.
+
+- Configure a tool name of 1–128 letters, digits, underscores, dots or
+  hyphens. Verify independently that the tool is safe to repeat. A server
+  hint cannot authorize side effects.
+- Match property names, scalar types, defaults, constraints and required
+  fields. Titles, descriptions and required-field order can differ. Use
+  the [flat schema subset](interactive-tasks.md#advertise-a-service).
+  A tool returning nested data needs a separate mapping outside this adapter.
+- Expect one nonempty text block without structured content or an output
+  schema. The default result limit is 65,536 UTF-8 bytes. Set
+  `max_result_bytes` up to 131,072. JSON responses and individual SSE
+  events have a separate 1 MiB limit. Use uncompressed responses.
+- The attempt deadline includes negotiation, discovery and invocation.
+  The worker can retry network failures, lost sessions, temporary HTTP
+  failures and timeouts under the service retry policy. A retry starts
+  fresh. The server might already have executed the first call.
+  Reconnecting to Relayna SSE does not invoke the tool again.
+
+In addition to the shared failure codes above, inspect `meta.bridge.code`
+for these MCP outcomes. Tool error text and JSON-RPC diagnostics stay
+out of public status and history.
+
+| Code | What to check |
+| --- | --- |
+| `tool_not_found` or `ambiguous_tool` | The configured name must match exactly one tool |
+| `discovery_limit` | The listing exceeded the page limit or repeated a cursor |
+| `unsafe_tool` | Server annotations indicate a write or destructive operation |
+| `schema_mismatch` | The tool's inputs changed or use unsupported schema keywords |
+| `unsupported_result` | The tool declares an output schema or returns something other than one text block |
+| `tool_error` | The tool returned an MCP error result |
+| `protocol_error` | The session failed negotiation or returned a protocol error |

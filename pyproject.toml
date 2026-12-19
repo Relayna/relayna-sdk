@@ -49,11 +49,13 @@ Releases = "https://github.com/Relayna/relayna-sdk/releases"
 Repository = "https://github.com/Relayna/relayna-sdk"
 
 [project.optional-dependencies]
+bridge-mcp = ["mcp>=2.4,<3", "httpx2>=2.10,<3"]
 spooltail = ["websockets>=15"]
 benchmark = [
     "opentelemetry-sdk==1.45.2",
 ]
 dev = [
+    "mcp>=2.4,<3",
     "click>=8.3.3",
     "coverage[toml]>=7.10.0",
     "cryptography>=50.0.0",
