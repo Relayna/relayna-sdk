@@ -9,27 +9,33 @@ optionally [serve a WebSocket](#subscribe-over-websocket).
 If the server returns a job ID before the report is ready, use
 [JobBridge](#resume-an-external-job) to poll it across worker restarts.
 
-Use this checkout for the preview. The published 1.18.0 wheel predates
-`relayna.bridge`. Use HTTPBridge, MCPBridge and JobBridge only for
-repeatable reads. For changes to external state, use
-[EffectBridge](#authorize-an-external-write) with explicit authorization,
-a durable reservation and optional approval.
+Bridge requires [SDK 1.19.0](releases.md#sdk-1190-and-relayna-bridge).
+[Run the examples](bridge-quickstart.md) on either backend or choose the
+integration that matches the operation. An ordinary request produces
+lifecycle updates and one final result. Streaming deltas require an
+upstream that provides them.
+
+| What you have | What to use | What the worker does |
+| --- | --- | --- |
+| A repeatable GET or POST | [HTTPBridge](#configure-your-own-operation) | Validates input and maps plain text or one JSON field |
+| A read-only MCP tool | [MCPBridge](#call-an-existing-mcp-tool) | Calls one configured tool over Streamable HTTP |
+| A job ID followed by a status endpoint | [JobBridge](#resume-an-external-job) | Saves the handle and defers work between polls |
+| An operation that changes state | [EffectBridge](#authorize-an-external-write) | Checks authorization, optionally asks for approval and reserves the write |
+| A feed of text deltas | [SSEBridge](#read-an-upstream-sse-feed) | Checkpoints partial output and can resume a compatible feed |
+| A trusted YAML or OpenAPI 3.1 definition | [http_from_yaml](#import-an-allowlisted-http-read) | Uses an HTTPBridge with a pinned method and destination |
+
+Choose the agent interface separately. Use [portable HTTP and SSE](portable-api.md)
+for submission, status and history. Add a [WebSocket subscriber](#subscribe-over-websocket)
+for task updates, or [expose an MCP Tasks tool](#serve-a-bridge-tool-through-mcp-tasks)
+for a cancellable, read-only text service. Only use read adapters when
+repeating the same call is safe, including after a worker crash.
 
 ## Run the report demo
 
-Start a disposable backend using the [RabbitMQ and Redis](quickstart-rabbitmq.md)
-or [Spooltail](quickstart-spooltail.md) guide. In this checkout, configure
-[the portable service environment](portable-services.md#configure-one-backend).
-For RabbitMQ set `RELAYNA_AMQP_URL` and `RELAYNA_REDIS_URL`. For Spooltail
-set `RELAYNA_BACKEND=spooltail` and `SPOOLTAIL_TARGET`. Use the loopback
-addresses of your test brokers.
-
-From the repository root, run the setup once. For Spooltail, also run
-`.venv/bin/relayna-install-spooltail` after syncing.
-
-```bash
-make sync
-```
+[Set up a disposable backend](bridge-quickstart.md#choose-a-backend)
+in the SDK 1.19.0 checkout. Follow the setup through the broker of your
+choice, then return here. Keep the exported variables in the shell
+where you will start the Bridge application.
 
 Start the demo upstream in a separate terminal. It waits ten seconds and
 returns a JSON object. It has no broker, task IDs or stream.
@@ -69,12 +75,60 @@ cursor='PASTE_THE_RUNNING_EVENT_ID'
 curl -N -H "$auth" -H "Last-Event-ID: $cursor" "$api/events/$task"
 curl -sS -H "$auth" "$api/status/$task"
 curl -sS -H "$auth" "$api/history/$task"
+```
+
+### Submit from a Python agent
+
+With both servers still running, save this as `report_agent.py` and run
+`.venv/bin/python report_agent.py` in the shell with `BRIDGE_ACCESS_TOKEN`.
+This is a second, independent report. The agent can exit after admission
+and use the saved ID to check the result from a later session.
+
+```python
+import os
+import time
+from uuid import uuid4
+
+import httpx
+
+task_id = uuid4().hex
+headers = {"Authorization": "Bearer " + os.environ["BRIDGE_ACCESS_TOKEN"]}
+with httpx.Client(base_url="http://127.0.0.1:8090", headers=headers) as api:
+    request = {"task_id": task_id, "payload": {"month": "2026-11"}}
+    admission = api.post("/tasks", json=request)
+    admission.raise_for_status()
+    print("Accepted", admission.json()["task_id"])
+
+    for _ in range(30):
+        latest = api.get(f"/status/{task_id}")
+        if latest.status_code != 404:
+            latest.raise_for_status()
+            event = latest.json()["event"]
+            if event["status"] == "completed":
+                print(event["result"]["text"])
+                break
+            if event["status"] in ("failed", "cancelled"):
+                raise RuntimeError(event["status"])
+        time.sleep(1)
+    else:
+        raise TimeoutError(f"Check task {task_id} again later")
+```
+
+Expect `Accepted <task-id>` and then `Report for 2026-11`. A status lookup
+can return 404 before the first event. If the admission response is lost,
+retry the same ID and payload. If the local wait expires, resume the
+lookup by ID. The worker continues until the operation finishes or a
+cancellation takes effect.
+
+### Stop the demo
+
+```bash
 kill "$bridge_pid"
 unset BRIDGE_ACCESS_TOKEN auth
 ```
 
-Stop the upstream with Ctrl+C and follow the selected guide's cleanup
-steps. The demo token grants access to every task in this one service.
+Stop the upstream with Ctrl+C and [clean up the containers](bridge-quickstart.md#troubleshooting-and-cleanup).
+The demo token grants access to every task in this one service.
 For a shared service authorize each caller, operation and task separately,
 including discovery, status, history, streaming and cancellation.
 
@@ -287,8 +341,8 @@ job handle and checkpoint store.
 
 ### Run the job demo
 
-Configure a [portable backend](portable-services.md#configure-one-backend)
-in the worker shell and run `make sync` from this checkout. The demo uses
+Follow the [backend setup](bridge-quickstart.md#choose-a-backend)
+in the worker shell. The demo uses
 a disposable standalone Redis instance for checkpoints on either backend.
 Set `BRIDGE_REDIS_URL` to its private URL. When testing on RabbitMQ you
 can use the same instance as `RELAYNA_REDIS_URL`.
@@ -403,8 +457,7 @@ syncing. Use a unique service name for this single-user demo and keep
 other workers off its queue.
 
 ```bash
-export BRIDGE_NAME="ship-demo-$(date +%s)"
-.venv/bin/python -I examples/bridge_effects.py
+BRIDGE_NAME="ship-demo-$(date +%s)" .venv/bin/python -I examples/bridge_effects.py
 ```
 
 Enter `y` to schedule one simulated shipment. Any other answer denies
@@ -503,6 +556,9 @@ cannot reopen a terminal task.
 
 ## Read an upstream SSE feed
 
+[Run the stream demo](bridge-quickstart.md#resume-a-stream) to see a
+worker recover from an early EOF and a reader reconnect independently.
+
 Use `SSEBridge` when the original service already emits **text deltas**
 on a fixed GET endpoint. For a blocking API that only returns a final
 answer, keep using [HTTPBridge](#configure-your-own-operation). Both
@@ -596,6 +652,10 @@ the combined UTF-8 result to 65,536 bytes by default and at most 131,072.
 
 ## Subscribe over WebSocket
 
+The [WebSocket reader](https://github.com/Relayna/relayna-sdk/blob/main/examples/bridge_stream.py)
+shows how to encode the last processed event ID and reconnect with an
+authorization header.
+
 Mount `status_websocket_router(service, authorize=...)` separately from
 `service.router()`. Connect to `/ws/{task_id}` with an optional `after`
 query value containing the last **Relayna** event ID. Use WSS in
@@ -637,7 +697,8 @@ a status frame as the client cursor.
 
 ## Import an allowlisted HTTP read
 
-Install the source preview with `uv sync --extra bridge-yaml`. Pin one
+Use the `bridge-yaml` extra. [Run the offline example](bridge-quickstart.md#validate-a-configuration-offline)
+to compare both formats with the same input. Pin one
 approved operation in application code. Read the file locally. The
 loader does no remote resolution and takes credentials only through
 the worker's existing `headers` callback.
@@ -714,6 +775,8 @@ and upstream read-only guarantee before deployment.
 
 ## Serve a Bridge tool through MCP Tasks
 
+[Run the MCP Tasks example](bridge-quickstart.md#offer-a-report-as-an-mcp-task)
+to submit a report from an agent and follow it through completion.
 This optional server lets an agent call one standard, cancellable,
 read-only text service. Install the `bridge-mcp` extra. The
 [2026-07-28 Tasks extension](https://tasks.extensions.modelcontextprotocol.io/specification/2026-07-28/tasks)

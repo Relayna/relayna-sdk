@@ -7,6 +7,11 @@ ID here is local to the service. Gateway clients continue to use a
 qualified `{service}~{task_id}` and the Gateway's own task, version and
 usage routes. The service never receives a backend selector from a task.
 
+[Bridge adapters](bridge.md) expose these same routes. If you enable the
+[WebSocket route](bridge.md#subscribe-over-websocket), use the same task
+and event IDs for replay. [MCP Tasks](bridge.md#serve-a-bridge-tool-through-mcp-tasks)
+uses a separate `/mcp` application with its own access checks.
+
 ## Discover the service
 
 `GET /relayna/capabilities` returns the normal capabilities document.

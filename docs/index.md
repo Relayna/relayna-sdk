@@ -9,8 +9,14 @@ Publish a Python task, process it in a worker and read its result by ID.
 Both quickstarts double **21** and verify **42** on a local broker.
 Use Python 3.13+, Git, uv and Docker.
 
-[Install SDK 1.17.0 in an application](releases.md#install-a-release) ·
+[Install the SDK in an application](releases.md#install-a-release) ·
 [Compare versions](releases.md#which-version-does-this-guide-cover)
+
+## Try Relayna Bridge in SDK 1.19.0
+
+Turn an existing API or MCP tool into a task that an agent can follow
+across disconnects. [Run the stream recovery example](bridge-quickstart.md)
+or [choose a read, job or approval adapter](bridge.md).
 
 ## Choose a backend
 
@@ -58,7 +64,8 @@ worker's status topic.
 
 | Goal | Where to start |
 | --- | --- |
-| Run one handler on either backend | [Portable services preview](portable-services.md) · [HTTP API v1](portable-api.md) |
+| Wrap an existing API or MCP tool | [Bridge walkthrough](bridge-quickstart.md) · [Adapters and agent interfaces](bridge.md) |
+| Run one handler on either backend | [Portable services](portable-services.md) · [HTTP API v1](portable-api.md) |
 | Connect a worker to FastAPI | [RabbitMQ integration](getting-started.md) · [Spooltail integration](spooltail.md) |
 | Verify a real status response | [Orders service test](getting-started.md#end-to-end-service-example) · [Live backend checks](development.md#verify-both-quickstarts) |
 | Find a class or route | [Python modules](components.md) · [RabbitMQ routes](getting-started.md#fastapi-route-surface) · [Spooltail HTTP tasks](spooltail.md#submit-tasks-over-http) |

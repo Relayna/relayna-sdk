@@ -18,14 +18,33 @@ FastAPI. The worker and API can run in separate processes.
 | [RabbitMQ + Redis](docs/quickstart-rabbitmq.md) (default) | RabbitMQ delivers tasks and status events. `StatusHub` saves status in Redis. | Routed queues, priorities, batches, sharded aggregation or multi-stage workflows |
 | [Spooltail](docs/quickstart-spooltail.md) | One broker leases individual tasks to workers and stores results and history. | Single-task workers, resumable waits and optional feedback on a trusted network |
 
-The examples use **SDK 1.17.0** and Python 3.14. The SDK requires Python
-3.13 or later. The Spooltail guide pairs the 0.0.8 client and broker, a
+The original quickstart captures use **SDK 1.17.0** and Python 3.14.
+The SDK requires Python 3.13 or later. The Spooltail guide pairs the 0.0.8 client and broker, a
 single-node preview without replication or failover.
 [Compare capabilities](docs/spooltail.md#capability-differences).
 
-**SDK 1.18.0 source build** — [Build a portable service](docs/portable-services.md)
-with one standard, interactive or conversational handler on either backend.
-See the [HTTP API and discovery contract](docs/portable-api.md).
+## Relayna Bridge in SDK 1.19.0
+
+Give an existing HTTP API or MCP tool a task queue, replayable events
+and a result that an agent can retrieve later. Use an adapter for a
+[read-only operation](docs/bridge.md#configure-your-own-operation) or
+[require approval before a write](docs/bridge.md#authorize-an-external-write).
+
+[Run the Bridge walkthrough](docs/bridge-quickstart.md) · [Browse the examples](examples/) · [Choose an adapter](docs/bridge.md)
+
+Try the configuration importer from this checkout without a broker.
+
+```bash
+make sync
+.venv/bin/python -I examples/bridge_config.py
+```
+
+The example loads the same report operation from YAML and OpenAPI,
+then validates `{"month":"2026-11"}` locally. To see a live task, follow
+the [stream demo](docs/bridge-quickstart.md#resume-a-stream). The worker
+resumes an interrupted feed and the agent reconnects over WebSocket.
+You can also [build a portable service](docs/portable-services.md) with
+your own handler and the same [HTTP API](docs/portable-api.md).
 
 ## Quickstart
 
@@ -118,10 +137,10 @@ uses different queues. To verify these components together, run the
 | --- | --- |
 | Choose imports and understand ownership | [Python modules](docs/components.md) · [Legacy import migration](docs/migration-v1-to-v2.md) |
 | Route tasks or combine results | [Topologies](docs/getting-started.md#choose-a-topology) · [Batches](docs/getting-started.md#batch-publishing) · [Workflows](docs/workflow-topology-plan.md) |
-| Wrap a read-only operation | [HTTP and SSE reconnect demo](docs/bridge.md) · [MCP tools](docs/bridge.md#call-an-existing-mcp-tool) · [Resumable jobs](docs/bridge.md#resume-an-external-job) (source preview) |
-| Authorize an external write | [Approval and recovery guide](docs/bridge.md#authorize-an-external-write) · [Shipment example](examples/bridge_effects.py) (source preview) |
-| Stream through Bridge | [Read upstream SSE](docs/bridge.md#read-an-upstream-sse-feed) · [Subscribe over WebSocket](docs/bridge.md#subscribe-over-websocket) (source preview) |
-| Configure agent tools | [YAML and OpenAPI](docs/bridge.md#import-an-allowlisted-http-read) · [MCP Tasks](docs/bridge.md#serve-a-bridge-tool-through-mcp-tasks) (source preview) |
+| Wrap a read-only operation | [HTTP and SSE reconnect demo](docs/bridge.md) · [MCP tools](docs/bridge.md#call-an-existing-mcp-tool) · [Resumable jobs](docs/bridge.md#resume-an-external-job) |
+| Authorize an external write | [Approval and recovery guide](docs/bridge.md#authorize-an-external-write) · [Shipment example](examples/bridge_effects.py) |
+| Stream through Bridge | [Read upstream SSE](docs/bridge.md#read-an-upstream-sse-feed) · [Subscribe over WebSocket](docs/bridge.md#subscribe-over-websocket) |
+| Configure agent tools | [YAML and OpenAPI](docs/bridge.md#import-an-allowlisted-http-read) · [MCP Tasks](docs/bridge.md#serve-a-bridge-tool-through-mcp-tasks) |
 | Build a Spooltail service | [Submit over HTTP](docs/spooltail.md#submit-tasks-over-http) · [Wait for work](docs/spooltail.md#wait-for-work-in-a-resident-worker) · [Send feedback](docs/spooltail.md#send-live-feedback) |
 | Investigate a failure | [Retry and dead-letter headers](docs/getting-started.md#retry-and-dlq-headers) · [Failed tasks](docs/getting-started.md#failed-task-snapshots) · [Runtime controls](docs/runtime-controls.md) |
 | Operate a service | [Redis topologies](docs/redis-topologies.md) · [Observability](docs/observability.md) · [Execution graphs](docs/execution-graphs.md) · [Studio telemetry](docs/studio-telemetry.md) |

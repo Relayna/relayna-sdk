@@ -7,6 +7,23 @@ below. Start with `relayna.contracts.TaskEnvelope` for task data. For RabbitMQ,
 choose a [topology](getting-started.md#choose-a-topology), publish with
 `relayna.rabbitmq` and process with `relayna.consumer`.
 
+## `relayna.bridge`
+
+[Relayna Bridge](bridge.md) binds one operation to a portable service.
+Open the service for API access and open the adapter in the worker.
+The [walkthrough](bridge-quickstart.md) has runnable examples.
+
+| Import | Purpose |
+| --- | --- |
+| `HTTPBridge`, `MCPBridge` | Repeatable reads from a fixed endpoint or tool |
+| `JobBridge`, `JobPending` | Deferred polling across worker restarts |
+| `EffectBridge` | Authorized external calls with optional review |
+| `SSEBridge` | Read text deltas and checkpoint progress |
+| `CheckpointStore`, `RedisCheckpointStore` | Shared atomic checkpoint interface and Redis implementation |
+| `status_websocket_router` | Task-scoped, authenticated WebSocket replay |
+| `relayna.bridge.config.http_from_yaml` | Import an approved HTTP operation with the `bridge-yaml` extra |
+| `relayna.bridge.tasks.task_server` | Offer an MCP Tasks tool with the `bridge-mcp` extra |
+
 ## `relayna.spooltail`
 
 Use the [native client](spooltail.md#install-and-start-spooltail) from

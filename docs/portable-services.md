@@ -2,8 +2,9 @@
 
 Use `RelaynaService` to run one Python handler on RabbitMQ with Redis or
 Spooltail. The service owns its worker and FastAPI routes. A producer can
-also submit tasks without running a worker. Use SDK 1.18.0 from this checkout.
-The published 1.17.0 wheel predates this API.
+also submit tasks without running a worker. Portable services require
+SDK 1.18.0 or later. To wrap an existing HTTP endpoint or MCP tool,
+use [Relayna Bridge](bridge-quickstart.md) in SDK 1.19.0.
 
 | Mode | Initial input | Later input | Typical result |
 | --- | --- | --- | --- |
