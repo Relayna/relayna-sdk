@@ -1,0 +1,54 @@
+{
+  "events": [
+    {
+      "correlation_id": "report-1",
+      "meta": {
+        "bridge": {
+          "phase": "requesting"
+        }
+      },
+      "spec_version": "1.0",
+      "status": "running",
+      "task_id": "report-1"
+    },
+    {
+      "correlation_id": "report-1",
+      "meta": {},
+      "result": {
+        "text": "November report"
+      },
+      "spec_version": "1.0",
+      "status": "completed",
+      "task_id": "report-1"
+    }
+  ],
+  "profile": {
+    "cancellation": false,
+    "description": "Monthly report",
+    "input_schema": {
+      "properties": {
+        "month": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "month"
+      ],
+      "type": "object"
+    },
+    "mode": "standard",
+    "output": "text",
+    "side_effects": "read_only",
+    "title": "Monthly report",
+    "version": "1.0"
+  },
+  "receipt": {
+    "task_id": "report-1"
+  },
+  "submission": {
+    "payload": {
+      "month": "2026-11"
+    },
+    "task_id": "report-1"
+  }
+}
