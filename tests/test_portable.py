@@ -9,7 +9,6 @@ import sys
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
-from uuid import uuid4
 
 import pytest
 from fastapi import FastAPI
@@ -103,21 +102,6 @@ async def test_discovery(monkeypatch, backend, mode):
         assert ("/tasks/{task_id}/interactions" in paths) == (mode != "standard")
         assert ("/relayna/broker" in paths) == (backend == "spooltail")
         assert (await client.post("/tasks", json={"task_id": "t", "payload": {}})).status_code == 422
-
-
-@pytest.fixture(params=["rabbitmq_redis", "spooltail"])
-def live(request, monkeypatch):
-    backend = request.param
-    keys = ("AMQP_URL", "REDIS_URL") if backend == "rabbitmq_redis" else ("SPOOLTAIL_TARGET", "SPOOLTAIL_WS_URL")
-    for key in keys:
-        value = os.getenv(f"RELAYNA_TEST_{key}")
-        if not value:
-            pytest.skip(f"Set RELAYNA_TEST_{key} for disposable broker tests")
-        name = key if backend == "spooltail" else f"RELAYNA_{key}"
-        monkeypatch.delenv(f"{name}_FILE", raising=False)
-        monkeypatch.setenv(name, value)
-    monkeypatch.setenv("RELAYNA_BACKEND", backend)
-    return "qasdk" + uuid4().hex
 
 
 async def process(service, handler):

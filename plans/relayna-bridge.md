@@ -1,0 +1,311 @@
+# Implement Relayna Bridge in the Python SDK
+
+An agent submits a slow report request, gets a task ID immediately after
+durable admission and disconnects. Another authorized client resumes the
+event stream from the last event ID and retrieves the report. The report
+server still handles one ordinary blocking HTTP request. Repeat the demo
+against an existing MCP tool, with the same client code and unchanged
+upstreams. Run both demos on Spooltail and RabbitMQ with Redis.
+
+Maintain this plan under [PLANS.md](../PLANS.md). All Bridge interfaces
+below are proposals. The first release covers explicitly read-only HTTP
+operations and MCP tools. Polling jobs, writes and additional transports
+have separate acceptance tests and can ship later.
+
+## Progress
+
+- [x] 2026-12-19 — Compared the checkout with the latest remote SDK tag,
+  traced admission through settlement and checked existing tests.
+- [x] 2026-12-19 — Captured the released report contract on both backends
+  and verified the reconnect demo with an ordinary handler in step 1.
+- [ ] Next, run the same demo with the HTTP adapter in step 2.
+- [ ] Add the MCP client in step 3 and verify the first release in step 4.
+- [ ] Implement durable job recovery in step 5 before enabling writes in step 6.
+- [ ] Evaluate and test the optional extensions in step 7 independently.
+
+## Surprises & Discoveries
+
+- The README describes a source build, but `sdk-v1.18.0` at `8302593`
+  already includes [RelaynaService](../src/relayna/service.py). The
+  checkout at `785fbf5` has identical SDK source and package metadata.
+- [The MCP dispatcher](../src/relayna/mcp/server.py) invokes local Python
+  callables. Calling an external MCP server needs a client.
+- [The worker](../src/relayna/spooltail/worker.py) renews leases, buffers
+  terminal events until return and defaults a normal return to success.
+  A lost lease can cause redelivery even with zero configured retries.
+- [The pinned Spooltail pair](../docs/portable-services.md) supports ordinary
+  work but lacks deferred settlement. Test job deferral separately with a
+  matching broker and native client that support `DEFER` and `Lease.deferrals`.
+
+## Decision Log
+
+- Deliver one pull request per step, based on the previous branch. Verify
+  each step before starting the next. Require more than 95% line coverage
+  for each phase's new code and retain the SDK's 98.01% overall minimum.
+- Build `relayna.bridge` as an additive package. Each named service binds
+  one operator-selected operation. The agent supplies validated arguments
+  only. Keep broker selection, remote addresses, tool names and credentials
+  under deployment control.
+- Keep [portable API v1](../docs/portable-api.md) as the agent interface.
+  SSE covers progress and reconnect on either backend. Spooltail's native
+  feedback WebSocket remains separate. Calling an MCP server and serving
+  MCP to agents are distinct features.
+- Ship Python configuration first. Avoid adding a scheduler, a custom
+  queue, new broker requirements or an external state store for reads.
+  A worker processes one lease at a time. Limit parallel calls by bounding
+  worker replicas per service and document that this is no global rate limit.
+
+## Proposed caller experience
+
+An application supplies the descriptor and mapping rules once. For example,
+a report endpoint accepts a JSON object with a required string `month` and
+returns a JSON object with a string `summary`.
+
+```python
+from relayna.bridge import HTTPBridge
+
+bridge = HTTPBridge(
+    name="monthly-report",
+    descriptor={
+        "version": "1.0",
+        "title": "Monthly report",
+        "input_schema": {
+            "type": "object",
+            "properties": {"month": {"type": "string"}},
+            "required": ["month"],
+        },
+        "actions": [],
+    },
+    method="POST",
+    url="https://reports.internal/monthly",
+    side_effects="read_only",
+    timeout_seconds=600,
+    result_field="summary",
+)
+
+async def worker():
+    async with bridge.service, bridge:
+        await bridge.service.run_forever(bridge.handle)
+```
+
+Expose the ordinary `bridge.service.router()` under application authentication
+and per-task authorization. An API-only process opens just the service.
+Only the worker opens the bridge's upstream client and obtains credentials.
+Use `RELAYNA_BACKEND` or an explicit backend as today. An `MCPBridge`
+takes the same service settings plus a fixed server and tool. Its default
+text mapping accepts a single text result.
+
+For the demo, send `{"task_id":"report-1","payload":{"month":"2026-11"}}`
+to `POST /tasks`. Expect HTTP 202 with `{"task_id":"report-1"}` before the
+test server releases its response. Read `GET /events/report-1`, disconnect
+after a running event, then reconnect with `Last-Event-ID`. Compare the
+terminal event with `GET /status/report-1` and `GET /history/report-1`.
+Expect `completed` and `result.text` equal to the selected summary.
+Reconnecting alone must never invoke the upstream again.
+
+## Compatibility and execution rules
+
+The existing Python producer or FastAPI router writes a normal
+[task envelope](../src/relayna/contracts/task.py). The portable worker
+passes it to the adapter as a normal handler. The handler publishes through
+`ServiceContext` and leaves lease renewal, retry, acknowledgement and
+terminal commit to the worker. Preserve [RabbitMQ dispatch and the Redis
+journal](../src/relayna/_rabbit.py) and [Spooltail claims, completion and
+history](../src/relayna/_spooltail.py) as separate implementations.
+
+Keep the released imports, schemas, profile flags, routes, queue names,
+topic conventions, event IDs, cursor behavior and stored records readable.
+Use new service names so older workers never claim Bridge traffic. They
+can decode the envelope but lack the operation mapping. Never repurpose
+an existing service name for a different upstream while tasks are retained.
+
+| Condition | Handler behavior |
+| --- | --- |
+| Waiting for a synchronous response | Publish `running` with optional `meta.bridge.phase`. Report only observed phases. SSE keepalives carry no percentage. |
+| Valid final output | Publish one `completed` with bounded `result.text`, then return. |
+| Invalid input, permanent rejection or bad response | Publish `failed` with a stable safe error code. Never return silently or expose raw exceptions. |
+| Temporary failure of a repeatable operation | Use the service retry budget, zero by default. Raise a sanitized handler error for eligible retries. On exhaustion publish a safe failure. Disable nested client retries. |
+| Cancellation or lost lease | Close outstanding I/O and propagate interruption. Let the worker settle. Stopping local work does not confirm remote cancellation. |
+| Worker exits before settlement | Allow redelivery of reads. Expect possible repeated calls and a single committed terminal outcome. |
+
+## Implementation steps
+
+Run commands from the repository root using Python 3.13+ and uv. Begin
+with `make sync` and `uv run --extra dev pytest tests/test_contracts.py`.
+New paths and test commands below belong to their respective steps.
+Recheck the newest `sdk-v*` tag before each release.
+
+### 1. Capture the behavior before building adapters
+
+Add a loopback HTTP server with a response gate and request counter under
+`tests/bridge/`. Exercise the demo with a plain portable handler as the
+control. Record sanitized discovery, submission, status, history and SSE
+fixtures using the tagged SDK. Verify both reader directions, including an
+old reader ignoring optional Bridge metadata. Cover same-ID retries,
+changed-payload conflicts, pre-event 404, invalid payloads, cursor gaps
+and authorization. Start step 2 with the failing adapter variant.
+
+Run `uv run --extra dev pytest tests/bridge/test_contract.py tests/test_portable.py`.
+The control and compatibility cases must pass. Keep the missing-adapter
+test with step 2 so the first merged change stays green.
+
+### 2. Wrap one slow HTTP operation
+
+Create `src/relayna/bridge/{__init__,_base,_http}.py`. Compose a standard
+`RelaynaService` and an async handler. Require explicit read-only opt-in,
+reject unsupported modes and validate configuration before opening sockets.
+Pass optional `retry_policy` and `cancellation` through to the service.
+Reuse HTTPX from the base package. Map declared scalar fields to GET query
+parameters or a POST JSON body. Revalidate at delivery and exclude lineage.
+Support plain text and explicit JSON field extraction. Reject unexpected
+content, oversized decoded responses and incomplete results.
+
+Use a worker-scoped client with bounded connections, connect and total
+deadlines, TLS verification and redirects disabled. Resolve secret headers
+from worker configuration. Disallow caller-controlled destinations,
+headers and credentials. Keep URLs, tokens and raw bodies out of public
+metadata, diagnostics and telemetry. Test with sentinel secrets.
+
+Add `examples/bridge_http.py` and `docs/bridge.md` with the reconnect
+demo, retry policy and local cancellation semantics. Link the guide in
+`mkdocs.yml` and `README.md`. Run
+`uv run --extra dev pytest tests/bridge/test_contract.py tests/bridge/test_http.py`.
+Verify the demo, a response slower than a lease, bounded retry on a
+temporary failure, zero retries on permanent rejection, timeouts,
+redaction, cleanup and no outbound call for invalid input.
+
+### 3. Call an existing MCP tool
+
+Add `bridge/_mcp.py` and a lazy `bridge-mcp` extra in `pyproject.toml`
+and `uv.lock`. Select and test a compatible [official Python MCP
+client](https://github.com/modelcontextprotocol/python-sdk) with Streamable
+HTTP. Keep base and worker-only imports usable without the extra.
+Initialize the session, find the configured tool, validate its input
+against the declared flat schema and reject incompatible drift before
+invocation. Require explicit mapping for richer schemas or results.
+Treat tool-reported errors separately from protocol and connection
+failures. Bound output, close sessions and never expose all discovered tools.
+
+Add `examples/bridge_mcp.py` and extend the guide. Run
+`uv run --extra dev --extra bridge-mcp pytest tests/bridge/test_mcp.py`
+with a local test MCP server. Check identical client behavior, a missing
+tool, schema drift, tool errors, unsupported content, session loss and
+cleanup. Test a clean base wheel separately for a useful missing-extra error.
+
+### 4. Verify the first release on both backends
+
+Follow [the live setup](../docs/development.md#verify-portable-services)
+with disposable endpoints and unique service names. Sync dev, Spooltail
+and MCP extras together before installing the matching native client.
+Extend `.github/workflows/ci.yml` to exercise both source and installed
+wheel with a real loopback upstream. Run these checks with all four
+`RELAYNA_TEST_*` variables from that guide set.
+
+```bash
+uv sync --locked --extra dev --extra spooltail --extra bridge-mcp
+.venv/bin/relayna-install-spooltail
+.venv/bin/python -m pytest -rs tests/bridge tests/test_portable.py tests/test_rabbit_portable_live.py
+UV_NO_SYNC=1 make format-check lint typecheck test
+UV_NO_SYNC=1 make coverage
+uv build
+uv run --extra dev mkdocs build --strict
+```
+
+Require both adapters to pass the demo on each backend. Kill a worker
+after the remote response but before terminal commit, restart another
+worker and verify read redelivery, one terminal outcome and replay by
+event ID. Test cancellation before dispatch and during I/O, stale leases,
+duplicate submissions, service isolation and bounded parallelism. Report
+skipped cases explicitly. A skipped backend does not count as verified.
+Require the repository coverage threshold, passing wheel smoke tests,
+updated `CHANGELOG.md` and runnable documentation.
+
+### 5. Recover external jobs across worker restarts
+
+Add `bridge/_jobs.py` and `bridge/_checkpoints.py`. Require a shared,
+durable checkpoint store with atomic conditional updates. Provide a
+Redis reference implementation in a separate namespace with a versioned
+record keyed by deployment, service and task ID. Keep private job IDs
+out of public status. Store the input fingerprint, operation version,
+stable upstream request key, state, job handle, next poll time, absolute
+deadline and revision. Reject mismatched records and stale writes.
+
+Persist intent before submitting. Require upstream deduplication or a
+reliable reconciliation lookup to recover a lost submission response.
+If the outcome cannot be established, stop and flag it for review.
+Persist the handle before deferring. On redelivery poll that handle,
+respect the remaining deadline, save progress and call `context.defer`
+before returning. Persist the bounded final result before terminal commit
+so replay can finish without another submission. Cap polling separately
+from retries. Reject unsupported deferral configurations before starting
+jobs. Test RabbitMQ with Redis and a compatible Spooltail pair, including
+a negative test for the pinned pair.
+
+Run `.venv/bin/python -m pytest -rs tests/bridge/test_jobs.py tests/test_portable.py`
+with the step 4 environment and a disposable checkpoint store. Interrupt
+each transition, including remote acceptance before saving the handle.
+Verify one upstream job, recovery by another worker, no busy waiting,
+bounded expiry and no retry-budget charge for voluntary deferral.
+Document store setup and recovery in the guide.
+
+### 6. Enable external effects and approvals
+
+Build on step 5's store in `bridge/_effects.py`. Declare `external` in
+discovery. Require explicit authorization. For approval-gated operations,
+use the existing interactive mode, persist the decision against the exact
+input and seal feedback before dispatch. Atomically reserve the operation
+before sending it. Reuse the same upstream key across safe retries.
+If a non-idempotent call may have executed, block further
+dispatch and report `failed` with `meta.bridge.code=outcome_unknown`.
+Document operator reconciliation before any new submission. Approval
+alone does not make a call repeatable.
+
+Run `.venv/bin/python -m pytest -rs tests/bridge/test_effects.py` on both
+backends. Prove denial sends nothing, repeated approval cannot duplicate
+a write, and a crash or timeout after remote acceptance never triggers
+a blind retry. Include cancellation races and store outages.
+
+### 7. Extend only the interfaces that need it
+
+Each row is independent. Add a matching guide section and run
+`uv run --extra dev --extra bridge-mcp pytest tests/bridge` with the
+indicated fixture plus the live checks from step 4 when delivery changes.
+
+| Extension | Acceptance test |
+| --- | --- |
+| Upstream SSE or WebSocket adapter | A local stream disconnects mid-result. Resume only from a supported upstream cursor, bound event volume and distinguish partial output from completion. |
+| Agent-facing WebSocket | Specify authentication, task authorization, cursor replay, gap handling and slow-client limits before adding a route. Verify SSE parity and cross-task isolation. |
+| YAML and OpenAPI import | Generate only allowlisted operations. Reject unsafe destinations, inline secrets and incompatible schemas. Compare discovery with the equivalent Python definition. |
+| Agent-facing [MCP Tasks](https://tasks.extensions.modelcontextprotocol.io/) | Test protocol negotiation, task lookup, cancellation and clients without the extension against a pinned protocol version. |
+| Gateway and Studio | Verify existing discovery, authorized task lookup and event replay against fixtures. Track any changes in those repositories separately. |
+
+## Rollout and recovery
+
+Start with a new read-only canary service. Track upstream calls per task,
+timeouts, retries, queue age and terminal outcomes without logging payloads.
+Pause admission on unexpected calls, leaked data or inconsistent results.
+Drain workers, preserve history and route new work back to the previous
+service. The first release requires no changes to existing stored data.
+
+Before steps 5–6, test backup and restoration of the checkpoint namespace
+in isolation. Retain records through the full retry, redelivery and
+reconciliation window. Drain or keep a compatible worker for each record
+version. If checkpoints are missing or stale, stop writes, restore the
+matching backup and reconcile against the upstream before resuming.
+Never replay an uncertain write from an empty store.
+
+## Outcomes & Retrospective
+
+Step 1 captured [the shared fixture](../tests/bridge/sdk-v1.18.0.json)
+from the tagged source on disposable RabbitMQ with Redis and Spooltail
+0.0.8. The test compares the actual SSE events with latest status and
+history before removing per-run IDs, time and service name. Both backends
+returned the same data after reconnect with one upstream request. All
+three Bridge tests passed on Python 3.14 source and the installed Python
+3.13 wheel. No adapter code ships in this phase.
+
+To repeat the tagged check, configure the live environment from step 4.
+Extract `git archive sdk-v1.18.0 src` into an empty temporary directory
+and run `PYTHONPATH="$directory/src" .venv/bin/python -m pytest -q tests/bridge/test_contract.py`
+with `directory` set to that location. Run this against the step 1 test
+revision. Expect three passes without skips.
