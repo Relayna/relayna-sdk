@@ -7,8 +7,8 @@ server still handles one ordinary blocking HTTP request. Repeat the demo
 against an existing MCP tool, with the same client code and unchanged
 upstreams. Run both demos on Spooltail and RabbitMQ with Redis.
 
-Maintain this plan under [PLANS.md](../PLANS.md). All Bridge interfaces
-below are proposals. The first release covers explicitly read-only HTTP
+Maintain this plan under [PLANS.md](../PLANS.md). The HTTP adapter is a
+[source preview](../docs/bridge.md). The first release covers explicitly read-only HTTP
 operations and MCP tools. Polling jobs, writes and additional transports
 have separate acceptance tests and can ship later.
 
@@ -18,8 +18,9 @@ have separate acceptance tests and can ship later.
   traced admission through settlement and checked existing tests.
 - [x] 2026-12-19 — Captured the released report contract on both backends
   and verified the reconnect demo with an ordinary handler in step 1.
-- [ ] Next, run the same demo with the HTTP adapter in step 2.
-- [ ] Add the MCP client in step 3 and verify the first release in step 4.
+- [x] 2026-12-19 — Implemented the HTTP adapter and ran the reconnect
+  demo against both backends in step 2.
+- [ ] Next, add the MCP client in step 3 and verify the first release in step 4.
 - [ ] Implement durable job recovery in step 5 before enabling writes in step 6.
 - [ ] Evaluate and test the optional extensions in step 7 independently.
 
@@ -55,7 +56,7 @@ have separate acceptance tests and can ship later.
   A worker processes one lease at a time. Limit parallel calls by bounding
   worker replicas per service and document that this is no global rate limit.
 
-## Proposed caller experience
+## Caller experience
 
 An application supplies the descriptor and mapping rules once. For example,
 a report endpoint accepts a JSON object with a required string `month` and
@@ -309,3 +310,12 @@ Extract `git archive sdk-v1.18.0 src` into an empty temporary directory
 and run `PYTHONPATH="$directory/src" .venv/bin/python -m pytest -q tests/bridge/test_contract.py`
 with `directory` set to that location. Run this against the step 1 test
 revision. Expect three passes without skips.
+
+Step 2 runs the same [contract test](../tests/bridge/test_contract.py) with
+`HTTPBridge`. All 58 Bridge tests passed against the installed Python 3.13
+wheel and live test services. The [loopback demo](../examples/bridge_http.py)
+also passed over HTTP with both backends. Disconnecting the reader led to
+one upstream POST per task. Interrupting a worker before terminal commit
+led to two calls for that task, as expected for a repeatable read. The
+adapter accepts only explicit read-only configuration. Keep the same
+restriction when adding MCP tools.

@@ -161,3 +161,19 @@ async def test_portable_report(live, reports):
         await context.publish_status(status="completed", result={"text": response.json()["summary"]})
 
     await check_report(service, handle, reports)
+
+
+@pytest.mark.asyncio
+async def test_http_bridge_report(live, reports):
+    from relayna.bridge import HTTPBridge
+
+    bridge = HTTPBridge(
+        name=live,
+        descriptor=DESCRIPTOR,
+        method="POST",
+        url=reports.url,
+        side_effects="read_only",
+        result_field="summary",
+    )
+    async with bridge:
+        await check_report(bridge.service, bridge.handle, reports)

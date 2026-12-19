@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+### Added
+
+- Wrap a read-only GET or POST with `relayna.bridge.HTTPBridge` and
+  follow its result through portable task status, SSE and history on
+  Spooltail or RabbitMQ with Redis.
+
 ## SDK 1.18.0 - 2026-12-17
 
 ### Added
