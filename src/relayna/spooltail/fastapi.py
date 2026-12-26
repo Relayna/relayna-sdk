@@ -1,14 +1,12 @@
 from __future__ import annotations
 
 import asyncio
-import re
 from collections.abc import AsyncIterator, Callable
 from contextlib import aclosing
-from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, Literal
+from datetime import UTC
+from typing import TYPE_CHECKING, Any
 
 from fastapi import APIRouter, HTTPException
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
 
 from .. import _portable_types as shared
 from ..api.capabilities_routes import STATUS_CAPABILITY_ROUTE_IDS, relayna_version
@@ -20,8 +18,8 @@ from ._cancellation import _register_cancellation_route
 from ._feedback_gateway import _FeedbackAuthorization, _is_websocket_url, _register_feedback_gateway
 from ._interactions import _InteractionAuthorization, _register_interaction_route
 from ._recovery import _RECOVERY_ROUTES, _RECOVERY_TASK_ID, _register_recovery_routes
-from ._submission import _publish_submission
-from .contracts import _TASK_ID_PATTERN, SpooltailCancellationMode, spooltail_task_event
+from ._submission import _publish_submission, _TaskSubmission
+from .contracts import SpooltailCancellationMode, spooltail_task_event
 
 if TYPE_CHECKING:
     from relayna_spooltail import SpooltailClient  # ty: ignore[unresolved-import]
@@ -29,28 +27,6 @@ if TYPE_CHECKING:
 _KEEPALIVE_SECONDS = 15.0
 _CAPABILITY_PATH = "/relayna/capabilities"
 _HISTORY_FEATURE = "spooltail.task_history.v1"
-_RFC3339 = re.compile(
-    r"[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt][0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?(?:[Zz]|[+-][0-9]{2}:[0-9]{2})"
-)
-
-
-class _TaskSubmission(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    task_id: str = Field(pattern=_TASK_ID_PATTERN)
-    payload: dict[str, Any]
-    created_at: AwareDatetime = Field(default_factory=lambda: datetime.now(UTC))
-    service: str | None = None
-    task_type: str | None = None
-    correlation_id: str | None = None
-    spec_version: Literal["1.0"] = "1.0"
-
-    @field_validator("created_at", mode="before")
-    @classmethod
-    def parse_created_at(cls, value: Any) -> datetime:
-        if not isinstance(value, str) or _RFC3339.fullmatch(value) is None:
-            raise ValueError("created_at must be an RFC 3339 timestamp with a timezone")
-        return datetime.fromisoformat(value.upper())
 
 
 def create_spooltail_status_router(

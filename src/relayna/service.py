@@ -21,9 +21,8 @@ from .contracts import ConversationDescriptor, InteractionDescriptor, TaskEnvelo
 from .contracts.interactions import _ObjectSchema
 from .spooltail._feedback_gateway import _is_websocket_url
 from .spooltail._interactions import _InteractionAuthorization
-from .spooltail._submission import _publish_once
+from .spooltail._submission import _publish_once, _TaskSubmission
 from .spooltail.contracts import spooltail_task_event
-from .spooltail.fastapi import _TaskSubmission
 from .spooltail.worker import SpooltailTaskContext as ServiceContext
 from .spooltail.worker import _PortableConsumer
 
