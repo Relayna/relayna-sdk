@@ -115,10 +115,10 @@ jobs:
 
       - name: Smoke test installed SDK wheel
         run: |
-          python -m venv "$RUNNER_TEMP/relayna-smoke"
-          . "$RUNNER_TEMP/relayna-smoke/bin/activate"
-          pip install dist/relayna-*.whl
-          python - <<'PY'
+          smoke="$RUNNER_TEMP/relayna-smoke"
+          uv venv --python "$(command -v python)" "$smoke"
+          uv pip install --python "$smoke/bin/python" dist/relayna-*.whl
+          "$smoke/bin/python" -I - <<'PY'
           import importlib
           import sys
 
