@@ -1,15 +1,42 @@
 from __future__ import annotations
 
 import json
-from typing import TYPE_CHECKING, Any
+import re
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING, Any, Literal
 
 from fastapi import HTTPException
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
 
 from .._portable_types import Backend
 from .._portable_types import ConflictError as SubmissionConflict
+from .contracts import _TASK_ID_PATTERN
 
 if TYPE_CHECKING:
     from relayna_spooltail import SpooltailClient  # ty: ignore[unresolved-import]
+
+_RFC3339 = re.compile(
+    r"[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt][0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?(?:[Zz]|[+-][0-9]{2}:[0-9]{2})"
+)
+
+
+class _TaskSubmission(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    task_id: str = Field(pattern=_TASK_ID_PATTERN)
+    payload: dict[str, Any]
+    created_at: AwareDatetime = Field(default_factory=lambda: datetime.now(UTC))
+    service: str | None = None
+    task_type: str | None = None
+    correlation_id: str | None = None
+    spec_version: Literal["1.0"] = "1.0"
+
+    @field_validator("created_at", mode="before")
+    @classmethod
+    def parse_created_at(cls, value: Any) -> datetime:
+        if not isinstance(value, str) or _RFC3339.fullmatch(value) is None:
+            raise ValueError("created_at must be an RFC 3339 timestamp with a timezone")
+        return datetime.fromisoformat(value.upper())
 
 
 async def _publish_submission(

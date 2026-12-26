@@ -313,13 +313,22 @@ def test_env_selection(monkeypatch, tmp_path):
     assert RelaynaService(name="search", **config).profile.mode == "conversational"
 
 
-def test_rabbit_import_boundary():
+def test_service_import_boundaries():
     script = """
+import asyncio
 import sys
+from unittest.mock import AsyncMock
+
 from relayna import RelaynaService
+
+descriptor = {'version':'1.0','title':'Sample','actions':[],'input_schema':{'type':'object'}}
+worker = RelaynaService(name='sample', backend='spooltail', mode='standard', descriptor=descriptor)
+worker._backend = AsyncMock()
+assert asyncio.run(worker.submit('sample-task', {})) == 'sample-task'
+unexpected = {'aio_pika', 'aiormq', 'redis', 'relayna.api', 'relayna.spooltail.fastapi'} & sys.modules.keys()
+assert not unexpected, unexpected
 from relayna._rabbit import RabbitBackend
-svc=RelaynaService(name='sample',backend='rabbitmq_redis',mode='standard',descriptor={
-    'version':'1.0','title':'Sample','actions':[],'input_schema':{'type':'object'}})
+svc = RelaynaService(name='sample', backend='rabbitmq_redis', mode='standard', descriptor=descriptor)
 svc.router()
 assert not {'grpc','relayna_spooltail','websockets','relayna._spooltail'} & sys.modules.keys()
 """

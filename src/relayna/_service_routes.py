@@ -16,8 +16,9 @@ from .api.status_routes import _create_status_router
 from .contracts import InteractionCommand, InteractionReceipt
 from .service import RelaynaService, ServiceProfile
 from .spooltail._interactions import _read_command
+from .spooltail._submission import _TaskSubmission
 from .spooltail.contracts import _TASK_ID_PATTERN
-from .spooltail.fastapi import _SpooltailStatusSource, _TaskSubmission
+from .spooltail.fastapi import _SpooltailStatusSource
 
 if TYPE_CHECKING:
     from ._spooltail import SpooltailBackend

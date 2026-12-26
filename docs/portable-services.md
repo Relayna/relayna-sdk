@@ -21,6 +21,9 @@ that wheel in its own environment. Use Python 3.13 or newer.
 The constructor reads `RELAYNA_BACKEND` (default `rabbitmq_redis`) and
 `RELAYNA_MODE` (default `standard`) unless you pass `backend=` or `mode=`.
 It validates the selected configuration before opening connections.
+A Spooltail worker or producer can construct the service and submit tasks
+without loading RabbitMQ or Redis. Call `service.router()` in the process
+that serves HTTP to load the shared API routes.
 
 * **RabbitMQ and Redis** use the base package. Set `RELAYNA_AMQP_URL_FILE`
   and `RELAYNA_REDIS_URL_FILE` to mounted secret files, each containing one
