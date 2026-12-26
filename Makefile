@@ -75,6 +75,12 @@ test-spooltail: ## Test using the GitHub-hosted SDK and SPOOLTAIL_TEST_TARGET
 
 .PHONY: coverage
 coverage: clean ## Run SDK tests with coverage (require more than 98 %)
+	@if [ "$${RELAYNA_TEST_REQUIRE_LIVE:-}" = "1" ]; then \
+		: "$${RELAYNA_TEST_AMQP_URL:?Set the disposable RabbitMQ URL for live coverage}"; \
+		: "$${RELAYNA_TEST_REDIS_URL:?Set the disposable Redis URL for live coverage}"; \
+		: "$${RELAYNA_TEST_SPOOLTAIL_TARGET:?Set the disposable Spooltail gRPC address for live coverage}"; \
+		: "$${RELAYNA_TEST_SPOOLTAIL_WS_URL:?Set the disposable Spooltail WebSocket URL for live coverage}"; \
+	fi
 	$(COVERAGE) run -m pytest tests
 	$(COVERAGE) report
 	$(COVERAGE) xml
