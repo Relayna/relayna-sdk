@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+from itertools import batched, chain
 from uuid import uuid4
 
 import pytest
@@ -26,6 +27,8 @@ async def test_service_event_feed_v2_against_real_redis() -> None:
     await redis.initialize()
     prefix = f"relayna-test:service-feed:{uuid4().hex}"
     store = RedisServiceEventFeedStore(redis, prefix=prefix, ttl_seconds=60, feed_maxlen=5000)
+    initial = range(5000)
+    overflow = range(5000, 5100)
     try:
         concurrency = asyncio.Semaphore(100)
 
@@ -39,7 +42,7 @@ async def test_service_event_feed_v2_against_real_redis() -> None:
                     }
                 )
 
-        inserted = await asyncio.gather(*(add(index) for index in range(5000)))
+        inserted = await asyncio.gather(*(add(index) for index in initial))
         assert all(inserted)
         assert (
             await store.add_status_event({"task_id": "duplicate", "event_id": "event-1", "status": "completed"})
@@ -74,12 +77,17 @@ async def test_service_event_feed_v2_against_real_redis() -> None:
 
         await asyncio.gather(
             read_while_trimming(),
-            *(add(index) for index in range(5000, 5100)),
+            *(add(index) for index in overflow),
         )
         assert await redis.zcard(store.feed_key()) == 5000
         assert await redis.hlen(store.feed_payloads_key()) == 5000
     finally:
-        keys = [key async for key in redis.scan_iter(match=f"*:{prefix}:*")]
-        for key in keys:
-            await redis.delete(key)
-        await redis.aclose()
+        # All keys for this feed share a Redis Cluster slot. Include deduplication
+        # keys for trimmed events, even if the test stopped partway through.
+        events = (store.event_key(f"event-{index}") for index in chain(initial, overflow))
+        keys = chain((store.feed_key(), store.feed_payloads_key(), store.feed_sequence_key()), events)
+        try:
+            for batch in batched(keys, 500):
+                await redis.delete(*batch)
+        finally:
+            await redis.aclose()
