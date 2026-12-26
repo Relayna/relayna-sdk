@@ -6,7 +6,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from relayna.spooltail import _install
+from relayna import _install_spooltail as _install
 
 
 @pytest.mark.parametrize("version", ["0.0.8", "0.1.0"])
@@ -59,3 +59,42 @@ def test_installer_propagates_download_failure(monkeypatch) -> None:
 
     assert error.value.code == 4
     run.assert_called_once()
+
+
+def test_installer_reuses_only_verified_wheels(monkeypatch, tmp_path: Path) -> None:
+    cache = tmp_path / "cache"
+    versions = {"0.0.8": b"default", "0.1.0": b"jobs"}
+    downloads = []
+    installed = []
+
+    def run_command(command, *, check):
+        assert check
+        if command[0] == "gh":
+            version = command[3].removeprefix("v")
+            downloads.append(version)
+            (Path(command[-1]) / command[-3]).write_bytes(versions[version])
+        else:
+            wheel = Path(command[-1])
+            assert wheel.parent != cache
+            installed.append(wheel.read_bytes())
+
+    monkeypatch.setattr(_install, "run", run_command)
+    for version, content in versions.items():
+        monkeypatch.setitem(_install._WHEELS, version, sha256(content).hexdigest())
+        monkeypatch.setattr(sys, "argv", ["relayna-install-spooltail", "--cache-dir", str(cache), "--version", version])
+        _install.main()
+        _install.main()
+        assert installed[-2:] == [content, content]
+
+    assert downloads == ["0.0.8", "0.1.0"]
+    wheel = cache / "relayna_spooltail-0.1.0-py3-none-any.whl"
+    wheel.write_bytes(b"corrupt")
+    _install.main()
+    assert downloads == ["0.0.8", "0.1.0", "0.1.0"]
+    assert installed[-1] == wheel.read_bytes() == versions["0.1.0"]
+
+
+def test_legacy_installer_entry_point() -> None:
+    from relayna.spooltail._install import main
+
+    assert main is _install.main

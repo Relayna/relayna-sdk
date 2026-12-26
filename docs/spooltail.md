@@ -20,6 +20,19 @@ relayna-install-spooltail
 
 The command downloads the official `relayna-spooltail` 0.0.8 wheel, verifies its SHA-256 digest, and installs it into the Python environment that runs the command. For automated deployment, run it after your environment sync and supply `GH_TOKEN` with read access to the Spooltail repository's contents. [Spooltail SDK release](https://github.com/Relayna/relayna-spooltail/releases/tag/v0.0.8)
 
+For repeated installs across local environments, use a private cache directory.
+The first install downloads the wheel. Later installs verify a temporary copy
+against the same pinned digest before passing it to `uv`. A damaged copy
+triggers a fresh download. Without `--cache-dir`, each run downloads the wheel.
+
+```bash
+relayna-install-spooltail --cache-dir "$HOME/.cache/relayna/spooltail"
+```
+
+The cache keeps one wheel per requested version. Remove the directory to
+clear it. A cache hit avoids the GitHub request. Installing dependencies
+can still require network access.
+
 Enable the broker's gRPC listener. The snippet below assumes the broker has been built with `cargo build --release --locked` from the Spooltail `v0.0.8` tag and runs on the same host as your application. Run it from that Spooltail checkout root with a fresh, disposable `./data` directory. Stop the foreground broker with Ctrl+C when done.
 
 ```bash
