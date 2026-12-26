@@ -40,9 +40,11 @@ UV_NO_SYNC=1 make coverage
 
 CI exercises the source and installed wheel. The same handlers test each
 mode on both backends, including replay, authorization, redelivery and
-cancellation. With `RELAYNA_TEST_REQUIRE_LIVE=1`, missing endpoints fail
-the shared broker fixture. For offline development, leave this flag unset
-to skip tests for unavailable backends.
+cancellation. With `RELAYNA_TEST_REQUIRE_LIVE=1`, `make coverage`
+checks that all four endpoint variables are set before starting pytest.
+A focused pytest run still needs only the endpoints used by its fixtures.
+For offline development, leave this flag unset to skip tests for unavailable
+backends. Those skips can leave coverage below the release threshold.
 
 The [Bridge](bridge.md) tests start local HTTP and MCP servers. They kill
 a child worker after it receives a report and before it commits the result.
