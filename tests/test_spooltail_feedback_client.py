@@ -179,8 +179,18 @@ async def test_pending_feedback_is_bounded_and_cleared_on_session_exit() -> None
                 pass
 
 
+def _expire_first_reply(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Advance this test's loop only after the broker has received the request.
+    # The handshake and the retry still get the full reply timeout.
+    loop = asyncio.get_running_loop()
+    clock = loop.time
+    monkeypatch.setattr(loop, "time", lambda: clock() + 2)
+
+
 @pytest.mark.asyncio
-async def test_feedback_reports_connection_timeouts_and_does_not_reuse_a_late_reply() -> None:
+async def test_feedback_reports_connection_timeouts_and_does_not_reuse_a_late_reply(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     calls = 0
 
     async def broker(socket: ServerConnection) -> None:
@@ -188,11 +198,12 @@ async def test_feedback_reports_connection_timeouts_and_does_not_reuse_a_late_re
         calls += 1
         command = json.loads(await socket.recv())
         if calls == 1:
+            _expire_first_reply(monkeypatch)
             await socket.wait_closed()
         else:
             await _reply(socket, command, type="control_accepted", data={"offset": 8})
 
-    async with asyncio.timeout(3), _session(broker, reply_timeout=0.05) as session:
+    async with asyncio.timeout(6), _session(broker, reply_timeout=1) as session:
         receipt = await session.send_feedback("task", {}, feedback_id="F1")
         assert calls == 2 and receipt == SpooltailFeedbackReceipt("task", "F1", 8)
 
@@ -252,7 +263,7 @@ async def test_watch_waits_for_ready_ignores_stale_status_and_bounds_reconnects(
 
 
 @pytest.mark.asyncio
-async def test_watch_reconnects_when_subscribe_receives_no_reply() -> None:
+async def test_watch_reconnects_when_subscribe_receives_no_reply(monkeypatch: pytest.MonkeyPatch) -> None:
     connections = 0
 
     async def broker(socket: ServerConnection) -> None:
@@ -260,11 +271,12 @@ async def test_watch_reconnects_when_subscribe_receives_no_reply() -> None:
         connections += 1
         await socket.recv()
         if connections == 1:
+            _expire_first_reply(monkeypatch)
             await socket.wait_closed()
         else:
             await _progress(socket, "error", "T1", error="stream unavailable")
 
-    async with asyncio.timeout(3), _session(broker, reply_timeout=0.05, max_retries=1) as session:
+    async with asyncio.timeout(6), _session(broker, reply_timeout=1, max_retries=1) as session:
         assert [frame["data"] async for frame in session.watch("T1")] == [{"error": "stream unavailable"}]
         assert connections == 2
 

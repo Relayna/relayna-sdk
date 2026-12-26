@@ -171,6 +171,9 @@ async def test_defer_preserves_retry_budget_and_pending_cancellation(live, check
             remote,
             RedisCheckpointStore(db),
             poll=flaky_poll,
+            # This case tests deferrals and cancellation. Only the worker-loss
+            # cases need a short lease to force redelivery.
+            lease_ms=5_000,
             retry_policy=RetryPolicy(max_retries=1, delay_ms=10),
             cancellation=True,
         )
