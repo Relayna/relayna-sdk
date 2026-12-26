@@ -27,6 +27,10 @@ and run a focused test with `uv run --extra dev pytest tests/test_contracts.py`.
 See [Contributing](CONTRIBUTING.md) for setup. Use the [plan template](PLANS.md)
 when a migration or multi-stage change needs a written handoff.
 
+To reproduce a failure, copy its full pytest node ID and run that case
+first. See [failure triage](CONTRIBUTING.md#reproduce-a-failure) for a
+live example. Keep the full verification steps above before submission.
+
 When several worktrees share a busy host, stagger full verification runs
 and use the [checks for a busy host](CONTRIBUTING.md#checks-on-a-busy-host).
 Keep the same tests and coverage thresholds.
@@ -45,6 +49,10 @@ for a draft.
   comments, and `$babysit-pr` to follow checks and reviews.
 - Use `$full-stop` to prepare a PR for human merge. Use `$full-send` only
   when the user explicitly authorizes merging.
+
+When asked to monitor a PR, use the event watcher in `$babysit-pr`.
+Let it wake the agent when a check or review changes. Avoid timed sleeps
+and repeated status requests while the watcher is active.
 
 Keep this repository's verification and approval requirements in force.
 A skill cannot grant permission to publish, close, force-push or merge.

@@ -28,6 +28,23 @@ Build the docs locally:
 uv run --extra dev mkdocs serve
 ```
 
+## Reproduce a failure
+
+Copy the node ID after `FAILED` in the pytest summary. Keep the parameter
+in brackets and quote the ID so the shell passes it through unchanged.
+For example, after setting up [disposable services](docs/development.md#verify-portable-services),
+rerun the Spooltail cancellation case in the same environment.
+
+```bash
+RELAYNA_TEST_REQUIRE_LIVE=1 uv run --no-sync pytest -q -rs \
+  'tests/bridge/test_jobs.py::test_defer_preserves_retry_budget_and_pending_cancellation[spooltail]'
+```
+
+Check that the case ran and passed. A skip leaves the failure unverified.
+For a change shared by both transports, remove `[spooltail]` and repeat with
+both backends available. Use `--durations=10` on a longer pytest run to
+find slow cases and fixture setup. Run the full checks before opening a PR.
+
 ## Checks on a busy host
 
 If several agents share a machine, run focused tests while editing and
