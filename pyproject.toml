@@ -39,7 +39,7 @@ dependencies = [
 ]
 
 [project.scripts]
-relayna-install-spooltail = "relayna.spooltail._install:main"
+relayna-install-spooltail = "relayna._install_spooltail:main"
 
 [project.urls]
 Homepage = "https://github.com/Relayna/relayna-sdk"
