@@ -1,10 +1,26 @@
 from pathlib import Path
 
+import yaml
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 def read_workflow(name: str) -> str:
     return (REPO_ROOT / ".github" / "workflows" / name).read_text()
+
+
+def test_ci_runs_feature_branches_once_and_only_cancels_obsolete_pr_runs() -> None:
+    ci = yaml.load(read_workflow("ci.yml"), Loader=yaml.BaseLoader)
+    triggers = ci["on"]
+    assert triggers["push"] == {"branches": ["main"], "tags": ["**"]}
+    assert {"pull_request", "schedule", "workflow_dispatch"} <= triggers.keys()
+
+    for name in ("ci.yml", "docs.yml"):
+        workflow = yaml.load(read_workflow(name), Loader=yaml.BaseLoader)
+        assert workflow["concurrency"] == {
+            "group": "${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}",
+            "cancel-in-progress": "${{ github.event_name == 'pull_request' }}",
+        }
 
 
 def test_ci_checks_sdk_quality_and_publishes_coverage() -> None:

@@ -34,3 +34,11 @@ uv run --extra dev mkdocs serve
 - Preserve the documented submodule imports as the public API surface.
 - Add or update tests when behavior or packaging guarantees change.
 - Ensure `uv run --extra dev pytest -q` and `uv build` both pass before opening a PR.
+
+## CI runs
+
+Open a pull request to run CI on a feature branch. To check the branch before
+opening a PR, select **Actions → CI → Run workflow** and choose the branch.
+Pushing another commit to a PR replaces its unfinished CI and docs runs.
+Pushes to `main` and tags still run CI independently, and the scheduled
+security scan runs daily.
