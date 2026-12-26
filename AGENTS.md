@@ -27,6 +27,10 @@ and run a focused test with `uv run --extra dev pytest tests/test_contracts.py`.
 See [Contributing](CONTRIBUTING.md) for setup. Use the [plan template](PLANS.md)
 when a migration or multi-stage change needs a written handoff.
 
+When several worktrees share a busy host, stagger full verification runs
+and use the [checks for a busy host](CONTRIBUTING.md#checks-on-a-busy-host).
+Keep the same tests and coverage thresholds.
+
 ## Tstack skills
 
 Use these [repository skills](.agents/README.md) when the user explicitly
